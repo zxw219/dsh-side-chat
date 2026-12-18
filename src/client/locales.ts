@@ -1,14 +1,15 @@
 /**
  * Client locale dictionaries for dsh-side-chat (zh + en), registered under the
- * `sidechat` namespace.
+ * Plus namespace. The official plugin owns `sidechat`.
  */
-export const LOCALE_NS = 'sidechat'
+export const LOCALE_NS = 'dsh-side-chat-plus'
 
 export const zh = {
-  'ask.new': '在侧边聊天中提问',
-  'ask.continue': '继续在激活的侧边聊天中提问',
-  'panel.title': '侧边聊天',
-  'panel.empty': '当前会话还没有侧边聊天。选中消息文本后点「在侧边聊天中提问」即可发起。',
+  'ask.new': '新建 Plus 聊天',
+  'ask.continue': '继续 Plus 聊天',
+  'command.description': '打开当前会话的侧边聊天 Plus 面板和历史记录',
+  'panel.title': '侧边聊天 Plus',
+  'panel.empty': '当前会话还没有侧边聊天 Plus 记录。选中消息文本后点「新建 Plus 聊天」即可发起。',
   'panel.close': '关闭',
   'panel.input.placeholder': '输入消息，回车发送',
   'panel.send': '发送',
@@ -54,7 +55,7 @@ export const zh = {
   'image.tooMany': '图片数量超出限制',
   'image.fileTooLarge': '图片过大',
   'image.dimensionTooLarge': '图片尺寸超出限制',
-  'settingsNav': '侧边聊天',
+  'settingsNav': '侧边聊天 Plus',
   'settings.lookupTitle': '默认勾选「需要时从工作区 / 主会话查信息」',
   'settings.lookupDesc': '新会话的侧边聊天默认打开此开关；可在每次聊天中临时更改',
   'settings.sendImmediatelyTitle': '选中内容后立即发送',
@@ -73,8 +74,8 @@ export const zh = {
   'settings.panelHomeFloatingTitle': '浮动面板（经典）',
   'settings.panelHomeFloatingDesc': '固定在窗口右缘，可拖拽调宽、独立收起',
   'settings.panelHomeDockTitle': '停靠到右侧栏',
-  'settings.panelHomeDockDesc': '作为「侧边聊天」标签停靠在新版右侧栏，与文档预览共用同一边栏',
-  'dock.title': '侧边聊天',
+  'settings.panelHomeDockDesc': '作为「侧边聊天 Plus」标签停靠在右侧栏，与文档预览共用同一边栏',
+  'dock.title': '侧边聊天 Plus',
   'dock.unavailable': '当前部署未提供新版右侧栏，已回退为浮动面板',
   'dock.openFailed': '无法打开右侧栏侧边标签',
   'insert.direct': '直接带回',
@@ -82,8 +83,8 @@ export const zh = {
   'insert.summarizing': '摘要中…',
   'insert.failed': '无法写入主会话输入框',
   'insert.summarizeFailed': '摘要失败',
-  'insert.contextSummary': '侧边聊天带回',
-  'insert.summarizeContextSummary': '侧边聊天摘要',
+  'insert.contextSummary': '侧边聊天 Plus 带回',
+  'insert.summarizeContextSummary': '侧边聊天 Plus 摘要',
   'question.options': '可选选项',
   'question.option': '选项',
   'question.bringAll': '带入全部',
@@ -102,10 +103,11 @@ export const zh = {
 }
 
 export const en = {
-  'ask.new': 'Ask in side chat',
-  'ask.continue': 'Continue active side chat',
-  'panel.title': 'Side chat',
-  'panel.empty': 'No side chat for this conversation yet. Select some message text and choose "Ask in side chat".',
+  'ask.new': 'New Plus chat',
+  'ask.continue': 'Continue Plus chat',
+  'command.description': 'Open Side Chat Plus and view this conversation’s Plus history',
+  'panel.title': 'Side Chat Plus',
+  'panel.empty': 'No Plus chats for this conversation yet. Select some message text and choose "New Plus chat".',
   'panel.close': 'Close',
   'panel.input.placeholder': 'Type a message, Enter to send',
   'panel.send': 'Send',
@@ -151,7 +153,7 @@ export const en = {
   'image.tooMany': 'Too many images',
   'image.fileTooLarge': 'Image too large',
   'image.dimensionTooLarge': 'Image dimensions exceed the limit',
-  'settingsNav': 'Side chat',
+  'settingsNav': 'Side Chat Plus',
   'settings.lookupTitle': 'Default on: "look up workspace / parent when needed"',
   'settings.lookupDesc': 'New conversations start with this switch on; you can still change it per chat',
   'settings.sendImmediatelyTitle': 'Send selected text immediately',
@@ -170,8 +172,8 @@ export const en = {
   'settings.panelHomeFloatingTitle': 'Floating panel (classic)',
   'settings.panelHomeFloatingDesc': 'Fixed to the window\u2019s right edge; drag to resize and collapse independently',
   'settings.panelHomeDockTitle': 'Dock in the right sidebar',
-  'settings.panelHomeDockDesc': 'Lives as a "Side chat" tab in the new right sidebar, sharing the rail with document previews',
-  'dock.title': 'Side chat',
+  'settings.panelHomeDockDesc': 'Lives as a "Side Chat Plus" tab in the right sidebar, sharing the rail with document previews',
+  'dock.title': 'Side Chat Plus',
   'dock.unavailable': 'This deployment has no right sidebar; fell back to the floating panel',
   'dock.openFailed': 'Could not open the side-chat tab in the right sidebar',
   'insert.direct': 'Insert directly',
@@ -179,8 +181,8 @@ export const en = {
   'insert.summarizing': 'Summarizing…',
   'insert.failed': 'Could not write to the main composer',
   'insert.summarizeFailed': 'Summarization failed',
-  'insert.contextSummary': 'Brought from side chat',
-  'insert.summarizeContextSummary': 'Side chat summary',
+  'insert.contextSummary': 'Brought from Side Chat Plus',
+  'insert.summarizeContextSummary': 'Side Chat Plus summary',
   'question.options': 'Options',
   'question.option': 'Option',
   'question.bringAll': 'Bring all',

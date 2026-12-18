@@ -132,11 +132,11 @@ test('a rejected prompt image answers 400 and never leaves a side chat behind', 
 })
 
 test('history on a missing side chat is a 404, not a host fault', async () => {
-  const h = mount({ readFailure: new Error('session "gone" not found') })
-  const result = await h.call('sidechat.history', { childId: 'gone' })
+  const h = mount({ readFailure: new Error('session "subchat-gone" not found') })
+  const result = await h.call('sidechat.history', { childId: 'subchat-gone' })
 
   expect(result.status).toBe(404)
-  expect(result.body.error).toEqual({ code: 'not-found', message: 'session "gone" not found' })
+  expect(result.body.error).toEqual({ code: 'not-found', message: 'session "subchat-gone" not found' })
 })
 
 test('a valid image prompt still starts a side chat', async () => {

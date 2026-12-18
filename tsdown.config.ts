@@ -111,22 +111,24 @@ function makeCssPlugin(pluginId: string): BuildPlugin {
       } else {
         abs = require.resolve(source)
       }
-      return CSS_VIRTUAL_PREFIX + abs + CSS_VIRTUAL_SUFFIX
+      // Keep machine-specific build paths out of the checked-in Git install bundles.
+      return CSS_VIRTUAL_PREFIX + relative(REPOSITORY_ROOT, abs).split(sep).join('/') + CSS_VIRTUAL_SUFFIX
     },
     async load(virtualId: string) {
       if (!virtualId.startsWith(CSS_VIRTUAL_PREFIX)) return null
-      const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+      const cssPath = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+      const fileId = resolvePath(REPOSITORY_ROOT, cssPath)
       this.addWatchFile(fileId)
       const source = await readFile(fileId)
       if (fileId.endsWith('.module.css')) {
         const { code, exports: cssExports } = transform({
-          filename: fileId,
+          filename: cssPath,
           code: source,
           cssModules: { pattern: `[hash]_[local]` },
           minify: true,
         })
         const classMap: Record<string, string> = {}
-        for (const [local, exp] of Object.entries(cssExports ?? {})) classMap[local] = exp.name
+        for (const [local, exp] of Object.entries(cssExports ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) classMap[local] = exp.name
         return [
           injectTag(pluginId, fileId, code.toString()),
           `export default ${JSON.stringify(classMap)};`,
@@ -147,7 +149,7 @@ function clientBundle(pluginId: string, entryFile: string): UserConfig {
     format: 'cjs',
     platform: 'browser',
     dts: false,
-    sourcemap: true,
+    sourcemap: process.env.DSH_SOURCEMAPS === '1',
     clean: false,
     external: [...CLIENT_EXTERNALS],
     define: {

@@ -92,7 +92,8 @@ export const api = {
   inject: (args: { parentSessionId: string; text: string; summary?: string }) =>
     call<{ accepted: true }>('sidechat.inject', args),
   directory: () => call<SidechatDirectory>('sidechat.directory', {}),
-  permissions: () => call<SidechatPermissions>('sidechat.permissions', {}),
+  permissions: (args: { parentSessionId?: string; childId?: string } = {}) =>
+    call<SidechatPermissions>('sidechat.permissions', args),
   limits: () => call<{ mediaTypes: string[]; maxImageBytes: number; maxImagesPerMessage: number; maxMessageImageBytes: number; maxImagePixels: number; maxImageDimension?: number }>('sidechat.limits', {}),
   attachment: (args: { childId: string; attachmentId: string }) =>
     call<{ mediaType: string; data: string }>('sidechat.attachment', args),

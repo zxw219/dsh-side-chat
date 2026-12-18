@@ -1,6 +1,8 @@
-# dsh-side-chat — 侧边聊天（Side chat）
+# 侧边聊天 Plus
 
-当前适配 DSH **0.2.1-rc.1 及之后的版本**（已在 **0.2.2-alpha.3** 与下限 **0.2.1-rc.1** 上验证），详见[兼容性变更](CHANGELOG.md)。
+这是 [heartmove/dsh-side-chat](https://github.com/heartmove/dsh-side-chat) 的独立维护版 **0.5.3**，适配 **DSH 0.3.0-rc.4**，保留对 `0.2.1-rc.1` 的兼容。详见[变更记录](CHANGELOG.md)。
+
+**与官方侧边聊天一起用**。在主会话输入 `/side` 打开官方侧聊，输入 `/side-plus` 查看 Plus 面板和当前会话的 Plus 历史。两者使用各自的右侧标签和历史记录。「删除全部」只处理当前主会话下的 Plus 记录。若旧的固定标签失效，关闭旧标签后用 `/side-plus` 重新打开。
 
 一个 [DSH](https://www.deepseek.com) 网页插件，**Codex 式侧边聊天的强化版本**：
 在右侧面板提供按主会话隔离的独立聊天，具备 Codex 式的智能体能力——继承主会话的
@@ -15,7 +17,7 @@
 
 ## 功能
 
-- **选中内容 → 侧边聊天提问。** 选中任意消息文本后，会浮出「在侧边聊天中提问」按钮，
+- **选中内容 → 侧边聊天提问。** 选中消息文本后，点击「新建 Plus 聊天」，
   选中的内容会自动带入侧边聊天。
 - **按主会话隔离。** 每个侧边聊天都是一个隐藏的普通 DSH 会话（通过
   `meta.parentSession` 关联发起它的主会话，并被归档，因此不会出现在主会话列表中）。
@@ -71,7 +73,7 @@ Codex 式能力之上，额外支持针对当前**问题弹框**的侧边聊天�
 
 - [Node.js](https://nodejs.org) ≥ 20
 - [pnpm](https://pnpm.io)
-- DSH `0.2.1-rc.1` 或更新版本。依赖声明是开区间 `>=0.2.1-rc.1`：DSH 以
+- DSH `0.2.1-rc.1` 或更新版本。开发依赖固定在 `0.3.0-rc.4`。依赖声明是开区间 `>=0.2.1-rc.1`：DSH 以
   `includePrerelease` 校验 peer 范围，因此该预发布版本与之后的所有版本都在范围内
   （caret 或精确锁定会把新版本挡在门外，见 [AGENTS.md](./AGENTS.md)）。0.5.0 把下限
   移到 `0.2.1-rc.1`：该版本改变了本插件镜像的 `/api` 信任栅栏（监听绑定字面量、
@@ -104,118 +106,30 @@ pnpm build
 最后用 tsdown 打包出 host 端（`lib/index.js`）与 client 端
 （`lib/client.js` + `lib/client-registry.js`）。
 
-## CI 与发布
+## 安装此 Fork
 
-[GitHub Actions](.github/workflows) 覆盖两条流水线：
-
-- **[`ci.yml`](.github/workflows/ci.yml)**：每次 push 到 `main` 及 pull request 时触发——
-  安装依赖、类型检查、构建、运行测试脚本，并在 Node 20 / 22 下打包 tarball（作为 artifact 上传）。
-- **[`publish.yml`](.github/workflows/publish.yml)**：推送 `v*` 标签时触发——构建并把包发布到
-  **npm**，即 [`dsh-side-chat-plus`](https://www.npmjs.com/package/dsh-side-chat-plus)，
-  用仓库的 `NPM_TOKEN` secret 鉴权。
-
-包名为 `dsh-side-chat-plus`（npm 上的裸名 `dsh-side-chat` 属于另一维护者，因此发布以 `-plus` 命名）。
-
-> **registry 依赖说明。** 本地和 CI 使用精确的 DSH `0.2.2-alpha.3` 开发依赖和同一份锁文件，无需本地 harness checkout 或 CI 专用 overrides。
-
-## 部署
-
-DSH web 从当前 profile 加载外部插件。本包是一个 **bundle**：它的
-`package.json` 声明了 `dsh.bundle.patch` → [`cordis.patch.yml`](./cordis.patch.yml)，
-其中的 `insert` 条目用于挂载插件。正是这个声明让 `dsh plugin add` 能一步完成
-「安装 + 激活」。
-
-> **信任边界。** `/sidechat/api/*` 与 DSH 自己的 `/api` 使用同一套栅栏：loopback、
-> 监听器自身的绑定地址，或通过 `--trusted-host` 声明的 authority 三者之一放行；
-> 跨站标记与不匹配的 `Origin` 一律拒绝。但栅栏不是身份认证——DSH 的 `/api` 还额外
-> 要求浏览器会话 cookie，而本插件的路由服务于同一个已认证页面，不会重复校验。
-> 对外暴露前请保持 loopback，或置于带认证的反向代理之后。
-
-> **推荐：从 npm 安装。** 本包已发布到 [npm](https://www.npmjs.com/package/dsh-side-chat-plus)，
-> 名为 `dsh-side-chat-plus`，因此 `dsh plugin add` 无需源码 checkout——tarball 自带预构建的
-> `lib/`，安装即激活。
-
-### 从 npm 安装
-
-构建好的包已发布到 npm，名为 [`dsh-side-chat-plus`](https://www.npmjs.com/package/dsh-side-chat-plus)。
-从 registry 安装时，tarball 自带预构建的 `lib/`（以及 `cordis.patch.yml`、`dsh.plugin.json`），无需源码构建：
+先完全退出桌面应用（包括托盘），再使用 DSH 自带的 CLI。
 
 ```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add dsh-side-chat-plus
+dsh plugin --profile desktop add "dsh-side-chat-plus@github:zxw219/dsh-side-chat#main" --ignore-scripts
 ```
 
-`dsh plugin` 会把 bundle 对账进该 profile 的 `dsh.profile.bundles` 层列表；预构建的 `lib/`
-意味着安装时无需额外运行任何构建。版本号随打出的 tag 确定（见 [CI 与发布](#ci-与发布)）。
+可将 `main` 替换成要安装的完整提交哈希。此仓库直接提供构建好的 `lib/`。包名与原版 Plus 一致，因此会替换旧版 Plus，原有设置与历史仍沿用。官方侧边聊天使用独立的包名。若之前停用过 Plus，请在插件页重新启用。npm 同名包由上游维护。
 
-重启 `dsh web`，然后在浏览器中强制刷新页面（Ctrl/Cmd+Shift+R）。
+`/sidechat/api/*` 在新版 DSH 中要求已认证的所有者身份，另会检查请求来源和主机。旧宿主可能只支持来源检查。建议仅监听本机地址。
 
-### 从 GitHub 安装
+## 离线共存测试
 
-```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add github:heartmove/dsh-side-chat-plus
-```
-
-`dsh plugin` 会把命令转发到 `~/.dsh/profiles/web/` 下的 pnpm，然后把 bundle
-对账进该 profile 的 `dsh.profile.bundles` 层列表。git 安装拉取的是源码，因此
-pnpm 会在 checkout 之后运行包的 `prepare` 脚本（`tsdown`），从 `src/` 构建出
-`lib/`。
-
-pnpm ≥ 10 在把 git 依赖加入白名单之前，会拒绝运行它的 `prepare` 脚本，因此首次
-`add` 会失败并给出「Ignored build scripts」提示。把 pnpm 打印的确切包名键复制到
-该 profile 的 `pnpm-workspace.yaml`（`~/.dsh/profiles/web/pnpm-workspace.yaml`）：
-
-```yaml
-allowBuilds:
-  dsh-side-chat-plus: true
-```
-
-然后重新执行 `add`。这个白名单意味着「允许该包的代码在安装时于本机运行」——
-只放行你信任其源码的包，并固定到某个 commit
-（`github:heartmove/dsh-side-chat-plus#<sha>`），这样之后的推送无法悄悄改变实际运行的代码。
-
-重启 `dsh web`，然后在浏览器中强制刷新页面（Ctrl/Cmd+Shift+R）。
-
-### 从本地 checkout 安装
-
-在包含本项目 checkout 的目录下执行：
-
-```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-side-chat-plus
-```
-
-pnpm 会链接该 checkout，`dsh` 以同样方式激活这个 bundle。
-
-### 手动链接
-
-如果你想手动管理 profile，可在 `~/.dsh/profiles/web/package.json` 里链接该包并
-把它列为 bundle（bundle 自带的 `cordis.patch.yml` 已提供加载器条目，因此无需再
-写 `insert`）：
-
-```json
-{
-  "dependencies": {
-    "dsh-side-chat-plus": "link:D:\\path\\to\\dsh-side-chat-plus"
-  },
-  "dsh": {
-    "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-side-chat-plus"]
-    }
-  }
-}
-```
-
-（在 POSIX 系统上使用 `link:/path/to/dsh-side-chat-plus`。）然后在 profile 目录执行
-`pnpm install` 并重启 `dsh web`。
+构建后，将 `DSH_EXTRACTED_ROOT` 指向含 `dsh/node_modules/@deepseek-ai` 的桌面应用解包目录，运行 `pnpm check:coexist`。可用 `DSH_OFFICIAL_SIDECHAT` 和 `DSH_PLUS_ROOT` 分别指定两个包的路径。测试用真实客户端模块验证两种加载顺序、命令、选区操作与停用后的清理。界面渲染和后端请求使用模拟实现。
 
 ## 使用
 
-1. 在主对话中选中某条消息的部分文本。
-2. 点击浮出的 **「在侧边聊天中提问」** 按钮。
-   - 若当前会话已有侧边聊天，还会出现 **「继续在激活的侧边聊天中提问」**。
-3. 右侧面板会打开（或展开），选中的文本已带入输入框。
+1. 在主对话中选中消息文本。
+2. 在引用菜单中点 **「新建 Plus 聊天」**，或点 **「继续 Plus 聊天」**。没有原生引用菜单时会显示浮动按钮。
+3. 侧边面板会打开。默认会立即发送选中内容，可在设置里关闭「立即发送」，改为先编辑再发送。
 4. 按需调整 **模型 / 思考难度**、**权限**，以及 **「需要时从工作区 / 主会话查信息」**
    开关。
-5. 发送。回复会以流式返回，带 Markdown 渲染，并在需要时显示「思考」折叠行展示模型推理过程。
+5. 手动发送或等待自动发送的回复。内容会以流式返回，带 Markdown 渲染，并在需要时显示「思考」折叠行展示模型推理过程。
 6. 拖动面板左边缘可调整宽度，或使用收起/展开控件。
 
 ### 发送行为
@@ -254,11 +168,11 @@ pnpm 会链接该 checkout，`dsh` 以同样方式激活这个 bundle。
 ### 删除侧边聊天
 
 侧边聊天列表里每个条目有「×」删除按钮；右上角「删除全部」可一次性删除当前主会话的所有
-侧边聊天。
+Plus 侧边聊天。
 
 ## 设置
 
-打开 DSH **设置 → 侧边聊天（Side chat）**，可配置：
+打开 DSH **设置 → 侧边聊天 Plus**，可配置：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -266,9 +180,9 @@ pnpm 会链接该 checkout，`dsh` 以同样方式激活这个 bundle。
 | `sendImmediately` | 开 | 选中内容后立即发送，还是先作为附件放入输入框。 |
 | `defaultPrompt` | *（空）* | 「立即发送」开启时，附加在选中内容后的额外提示词。 |
 | `bringMode` | `draft` | 带回内容的落地方式：`draft` 写入输入框草稿，`context` 注入为折叠提示行。 |
-| `panelHome` | `sidebar-right` | 侧边聊天的宿主：`sidebar-right` 停靠到新版右侧栏（作为「侧边聊天」标签，与文档预览共用同一边栏，默认），`floating` 经典浮动面板（可拖拽调宽）。浮动模式下，内置右侧栏打开（停靠/全屏/浮动）时侧聊会自动让位，避免互相遮挡。 |
+| `panelHome` | `sidebar-right` | 侧边聊天的宿主：`sidebar-right` 停靠到新版右侧栏（作为「侧边聊天 Plus」标签，与文档预览共用同一边栏，默认），`floating` 经典浮动面板（可拖拽调宽）。浮动模式下，内置右侧栏打开（停靠/全屏/浮动）时侧聊会自动让位，避免互相遮挡。 |
 
-偏好设置保存在 DSH 设置命名空间 `dsh-side-chat` 下。
+偏好设置保存在 DSH 设置命名空间 `dsh-side-chat-plus` 下。
 
 ## 项目结构
 

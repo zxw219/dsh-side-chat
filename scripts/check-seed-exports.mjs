@@ -36,7 +36,7 @@ const BUNDLES = ['lib/client.js', 'lib/client-registry.js']
 const POLICED = /^@deepseek-ai\//
 
 /** `let <binding> = require("<spec>");` in a factory head. */
-const REQUIRE_RE = /let\s+([A-Za-z_$][\w$]*)\s*=\s*require\("([^"]+)"\)/g
+const REQUIRE_RE = /(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\("([^"]+)"\)/g
 
 /** `Object.freeze(Object.defineProperty({__proto__:null, ...` namespace object. */
 const NAMESPACE_RE =
@@ -48,21 +48,13 @@ const shellFlag = argv.indexOf('--shell')
 
 /** Candidate shell-bundle paths for one DSH install root. */
 function shellsUnder(installRoot) {
-  const assets = join(
-    installRoot,
-    'node_modules',
-    '@deepseek-ai',
-    'dsh',
-    'node_modules',
-    '@deepseek-ai',
-    'dsh-web-frontend',
-    'dist',
-    'assets',
-  )
-  if (!existsSync(assets)) return []
-  return readdirSync(assets)
-    .filter((name) => /^index-.*\.js$/.test(name))
-    .map((name) => join(assets, name))
+  const scope = join(installRoot, 'node_modules', '@deepseek-ai')
+  return [scope, join(scope, 'dsh', 'node_modules', '@deepseek-ai')].flatMap(root => {
+    const assets = join(root, 'dsh-web-frontend', 'dist', 'assets')
+    return existsSync(assets)
+      ? readdirSync(assets).filter(name => /^index-.*\.js$/.test(name)).map(name => join(assets, name))
+      : []
+  })
 }
 
 /** Locate the web shell bundle, or null when no install is available. */
@@ -126,6 +118,18 @@ function seedExports(shellSource) {
     const names = namespaces.get(binding)
     if (names !== undefined && !table.has(spec)) table.set(spec, names)
   }
+  // On 0.3 the web shell loads UI packages as separate, immediately
+  // materialized client modules. Inspect their compiled exports without
+  // running the frontend. A reference in a nested chunk alone is insufficient.
+  for (const spec of ['@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-slots']) {
+    if (table.has(spec)) continue
+    const sibling = join(dirname(shell), '..', '..', '..', basename(spec), 'lib', 'client.js')
+    if (!existsSync(sibling)) continue
+    const body = readFileSync(sibling, 'utf8')
+    if (!body.includes('__ModuleLoader__.load(') || !body.includes(spec)) continue
+    const names = new Set([...body.matchAll(/\bexports\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map(hit => hit[1]))
+    if (names.size) table.set(spec, names)
+  }
   return table
 }
 
@@ -188,9 +192,8 @@ for (const relative of BUNDLES) {
   for (const [spec, members] of usages) {
     const available = seed.get(spec)
     if (available === undefined) {
-      // Not a seed word in this shell: either inlined at build time or truly
-      // absent. Report rather than guess.
-      console.warn(`check-seed-exports: WARN ${relative} requires "${spec}", which is not in the frozen table`)
+      failures += 1
+      console.error(`check-seed-exports: FAIL ${relative} requires "${spec}", missing from both the shell and the adjacent installed client modules`)
       continue
     }
     checked += 1

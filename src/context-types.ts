@@ -17,7 +17,9 @@ import type { Context } from 'cordis'
 export interface SideWebRoute {
   kind: 'exact' | 'prefix'
   path: string
-  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  /** Modern webServer authenticates the request and supplies the admitted peer. */
+  auth?: 'required'
+  handler: (req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }) => void | Promise<void>
 }
 
 /** The webServer service face this plugin uses. */
@@ -41,7 +43,7 @@ export interface SideWebServer {
 export interface SideSessionHeader {
   cwd?: string
   parentSession?: string
-  origin?: 'subagent'
+  origin?: 'subagent' | 'side' | 'rewind'
   delegationDepth?: number
 }
 
@@ -306,7 +308,7 @@ export interface SidePermissionPresets {
   current(session: SideSession): string
   set(session: SideSession, name: string): void
   /** 0.1.6+: process-level catalog of selectable presets. */
-  catalog?(): { options: SidePresetOption[] }
+  catalog?(): { options: SidePresetOption[]; defaultPreset?: string }
   /** 0.1.6+: the preset selected as the default for future sessions. */
   defaultPreset?: string
   /** 0.1.5 and earlier: combined catalog plus current value. Removed in 0.1.6. */

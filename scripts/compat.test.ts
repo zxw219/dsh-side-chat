@@ -94,7 +94,7 @@ function mount(options: {
       readImage: vi.fn(),
     },
     workspaceRegistry: { archiveSession: vi.fn(async () => {}), unarchiveSession: vi.fn(async () => {}) },
-    sessionQuery: { readSession: vi.fn(async () => artifact) },
+    sessionQuery: { readSession: vi.fn(async (id: string) => ({ session: { id }, events: artifact.events })) },
     webServer: {
       register: (r) => { route = r; return () => {} },
       host: options.bindHost,
@@ -102,7 +102,7 @@ function mount(options: {
     },
   }
   apply(ctx)
-  async function call(method: string, payload = {}, headers: Record<string, string> = { host: 'localhost' }) {
+  async function call(method: string, payload = {}, headers: Record<string, string> = { host: 'localhost' }, peer?: { principal: { kind: string } }) {
     const req: any = Readable.from([Buffer.from(JSON.stringify(payload))])
     req.headers = headers
     req.method = 'POST'
@@ -110,10 +110,10 @@ function mount(options: {
     let status: number | undefined, body: any
     await route.handler(req, {
       writeHead: (s) => { status = s }, end: (s) => { body = JSON.parse(s) },
-    })
+    }, peer)
     return { status, body }
   }
-  return { call, inject, settings, ctx }
+  return { call, inject, settings, ctx, route }
 }
 
 test('settings are volatile profile fields and custom entry ids round-trip with conflict detection', async () => {
@@ -170,10 +170,135 @@ test('bring-back writes a native V4 source that survives strict persistence vali
 
 test('history reads migrated V3/V4 events and excludes producer-owned injected context', async () => {
   const { call, ctx } = mount()
-  const result = await call('sidechat.history', { childId: 'compat' })
+  const result = await call('sidechat.history', { childId: 'subchat-compat' })
   expect(result.status).toBe(200)
-  expect(ctx.sessionQuery.readSession).toHaveBeenCalledWith('compat')
+  expect(ctx.sessionQuery.readSession).toHaveBeenCalledWith('subchat-compat')
   expect(result.body.value.messages).toEqual([{ role: 'user', blocks: [{ type: 'text', text: 'continue' }] }])
+})
+
+test('Plus does not adopt, stop, modify, archive or read the official side conversation', async () => {
+  const { call, ctx } = mount()
+  const session = { id: 'official-side', header: { origin: 'side', parentSession: 'parent' } }
+  const agent = { session, cancel: vi.fn(), followup: vi.fn(), whenIdle: async () => {} }
+  ctx.agents.get = () => agent
+  ctx.sessions = { get: () => session }
+  ctx.commands = { execute: vi.fn() }
+  const payload = {
+    childId: session.id, content: [{ type: 'text', text: 'hi' }], line: '/plan',
+    presetName: 'workspace-write', provider: 'provider', model: 'model', attachmentId: 'image',
+  }
+  expect((await call('sidechat.list', { parentSessionId: 'parent' })).body.value.items).toEqual([])
+  for (const method of ['followup', 'stop', 'command', 'state', 'selectModel', 'selectPermission', 'permissions']) {
+    expect((await call(`sidechat.${method}`, payload)).status).toBe(409)
+  }
+  expect((await call('sidechat.history', payload)).status).toBe(404)
+  expect((await call('sidechat.attachment', payload)).status).toBe(404)
+  expect(ctx.sessionQuery.readSession).not.toHaveBeenCalled()
+  expect(agent.cancel).not.toHaveBeenCalled()
+  expect(agent.followup).not.toHaveBeenCalled()
+  expect(ctx.permissionPresets.set).not.toHaveBeenCalled()
+  expect(ctx.commands.execute).not.toHaveBeenCalled()
+  expect(ctx.workspaceRegistry.archiveSession).not.toHaveBeenCalled()
+  expect(ctx.workspaceRegistry.unarchiveSession).not.toHaveBeenCalled()
+  ctx.sessionQuery.readSession.mockResolvedValue({ session: session.header, events: [] })
+  expect((await call('sidechat.history', { childId: 'subchat-other' })).status).toBe(404)
+})
+
+test('modern webServer requires authenticated owners and the browser trust fence still applies', async () => {
+  const { call, route } = mount()
+  expect(route.auth).toBe('required')
+  const owner = { principal: { kind: 'owner' } }
+  expect((await call('settings.get', {}, undefined, owner)).status).toBe(200)
+  expect((await call('settings.get', {}, { host: 'localhost', origin: 'https://outside.example' }, owner)).status).toBe(403)
+  expect((await call('settings.get', {}, undefined, { principal: { kind: 'viewer' } })).status).toBe(403)
+  for (const name of ['constructor', '__proto__', 'toString']) expect((await call(name)).status).toBe(404)
+})
+
+test('permissions reflect the selected parent or Plus child, with the catalog default for older clients', async () => {
+  const session = { id: 'child' }
+  const { call, ctx } = mount({
+    agentsCreate: async () => ({
+      agent: { session, followup: vi.fn(), whenIdle: async () => {} },
+      dispose: async () => {},
+    }),
+  })
+  const choices = [{ value: 'read-only', name: 'Read only' }, { value: 'workspace-write', name: 'Workspace write' }]
+  ctx.permissionPresets.catalog = () => ({ options: choices, defaultPreset: 'workspace-write' })
+  ctx.permissionPresets.current = (s: { id: string }) => s.id === 'parent' ? 'read-only' : 'workspace-write'
+  expect((await call('sidechat.permissions')).body.value).toEqual({ options: choices, current: 'workspace-write' })
+  const parentSessionId = 'parent'
+  expect((await call('sidechat.permissions', { parentSessionId })).body.value.current).toBe('read-only')
+  const started = await call('sidechat.start', { parentSessionId, content: [{ type: 'text', text: 'hi' }] })
+  expect(ctx.permissionPresets.set).toHaveBeenCalledWith(session, 'read-only')
+  const { childId } = started.body.value
+  expect((await call('sidechat.selectPermission', { childId, presetName: 'workspace-write' })).status).toBe(200)
+  expect(ctx.permissionPresets.set).toHaveBeenLastCalledWith(session, 'workspace-write')
+  expect((await call('sidechat.permissions', { parentSessionId, childId })).body.value.current).toBe('workspace-write')
+})
+
+test('a vetoed permission preset cannot launch a prompt under the deployment default', async () => {
+  const followup = vi.fn()
+  const dispose = vi.fn(async () => {})
+  const { call, ctx } = mount({
+    agentsCreate: async () => ({ agent: { session: {}, followup, whenIdle: async () => {} }, dispose }),
+  })
+  ctx.permissionPresets.set.mockImplementation(() => { throw new Error('preset unavailable') })
+  const parentSessionId = 'parent'
+  const result = await call('sidechat.start', { parentSessionId, preset: 'vetoed', content: [{ type: 'text', text: 'hi' }] })
+  expect(result.status).toBe(409)
+  expect(result.body.error.code).toBe('permission-rejected')
+  expect(followup).not.toHaveBeenCalled()
+  expect(dispose).toHaveBeenCalledOnce()
+  expect((await call('sidechat.list', { parentSessionId })).body.value.items).toEqual([])
+})
+
+test('a failed provider cannot hide the usable models or reasoning choices of other providers', async () => {
+  const { call, ctx } = mount()
+  const reasoning = { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' }
+  ctx.llm = {
+    listProviders: () => [{ id: 'offline', name: 'Offline' }, { id: 'live', name: 'Live' }],
+    listModels: async (provider: string) => {
+      if (provider === 'offline') throw new Error('unavailable')
+      return [{ id: 'model', name: 'Model' }]
+    },
+    resolveModelInfo: async () => ({ reasoning }),
+  }
+  expect((await call('sidechat.directory')).body.value.groups).toEqual([
+    { id: 'live', name: 'Live', models: [{ id: 'model', name: 'Model', reasoning }] },
+  ])
+  ctx.llm.listModels = async () => { throw new Error('unavailable') }
+  expect((await call('sidechat.directory')).status).toBe(503)
+})
+
+test('a fresh parent can inherit the host default, and a model switch clears stale effort', async () => {
+  const parentAgent: any = { id: 'parent', options: {}, session: { header: {} } }
+  const { call, ctx } = mount({ parentAgent })
+  const selection = { provider: 'live', model: 'plain' }
+  ctx.get = (name: string) => name === 'agentDefaultModel' ? { currentSelection: () => selection } : undefined
+  const parent = { parentSessionId: 'parent' }
+  expect((await call('sidechat.inherit', parent)).body.value).toEqual(selection)
+  parentAgent.session.requestHeader = () => ({ config: { provider: 'old', model: 'old', reasoningEffort: 'high' } })
+  parentAgent.model = { current: () => selection }
+  expect((await call('sidechat.inherit', parent)).body.value).toEqual(selection)
+})
+
+test('Plus follows workspace moves and does not copy another model’s effort to a new chat or summary', async () => {
+  const agentsCreate = vi.fn(async () => ({
+    agent: { session: {}, followup: vi.fn(), whenIdle: async () => {} },
+    dispose: async () => {},
+  }))
+  const { call, ctx } = mount({ agentsCreate })
+  const get = vi.fn(() => join(tmpdir(), 'moved-workspace'))
+  ctx.get = (name: string) => name === 'workingDirectory' ? { get } : undefined
+  const selection = { parentSessionId: 'parent', provider: 'other', model: 'plain' }
+  const result = await call('sidechat.start', { ...selection, content: [{ type: 'text', text: 'hi' }] })
+  expect(result.status).toBe(200)
+  expect(result.body.value).not.toHaveProperty('reasoningEffort')
+  expect(get).toHaveBeenCalledWith(ctx.agents.get('parent').session)
+  expect(agentsCreate.mock.calls[0][0].meta).toEqual({ cwd: join(tmpdir(), 'moved-workspace'), parentSession: 'parent' })
+  ctx.llm = { stream: vi.fn(async function * () { yield { type: 'text-delta', text: 'brief' } }) }
+  expect((await call('sidechat.summarize', { ...selection, text: 'long' })).body.value.summary).toBe('brief')
+  expect(ctx.llm.stream.mock.calls[0][0]).not.toHaveProperty('reasoningEffort')
 })
 
 test('a remote authority reaches the routes only when the runtime declares it', async () => {

@@ -4,13 +4,13 @@
  * center column (conversation + input bar) squeezes left, like a VSCode
  * sidebar. The width rides a CSS variable the panel sets.
  */
-#root {
+:root[data-dsh-side-chat-plus-floating] #root {
   margin-right: var(--dsh-subchat-width, 0px);
   transition: margin-right var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #root {
+  :root[data-dsh-side-chat-plus-floating] #root {
     transition: none;
   }
 }

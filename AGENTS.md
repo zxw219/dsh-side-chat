@@ -10,6 +10,8 @@
 - bundle patch：`cordis.patch.yml`；外部插件清单：`dsh.plugin.json`
 - 插件页元信息：`locale/en.json`、`locale/zh-hans.json`、`assets/icon.svg`
 
+本 Fork 在 GitHub 提供预构建产物，改代码后请重新构建并提交 `lib/` 下的运行文件与声明。npm 发布流程只适用于上游仓库。
+
 ## DSH 兼容性（硬性规则，务必遵守）
 
 **支持的窗口是开区间 `>=0.2.1-rc.1`：`0.2.1-rc.1` 以及之后的所有 DSH 版本
@@ -44,10 +46,10 @@
    `agent.model.select()`（`installModelSelection` 只剩一个参数、只负责切换提示），
    属于可做能力探测的加法式改造，两条线都能正确工作，因此只改代码、不抬下限。
 4. `devDependencies` 与 `pnpm-lock.yaml` 固定在**当前最新**的 DSH 版本线（写作时
-   `0.2.2-alpha.3`，`cordis` 对齐运行时 `4.0.6-alpha.2`、`schemastery`
-   `3.18.6-alpha.2`），typecheck、测试、构建都对着它跑；floor 只体现在 peer 声明与跨版本
+   `0.3.0-rc.4`，`cordis` 对齐运行时 `4.2.1`、`schemastery`
+   `3.20.1`），typecheck、测试、构建都对着它跑；floor 只体现在 peer 声明与跨版本
    验证里。现在 floor（`0.2.1-rc.1`）低于版本线，**每次升版本线都要按下面的「floor 复验」
-   跑两条线**（0.5.1 已按此跑过，见「当前状态」）。
+   跑两条线**（见「当前状态」）。
 5. 升 DSH 版本线时，把新版本逐个加进 `pnpm-workspace.yaml` 的
    `minimumReleaseAgeExclude`。pnpm 11 默认 `minimumReleaseAge=1440`（1 天），刚发布的
    版本不在白名单里会报 `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`；**CI 的
@@ -148,18 +150,12 @@ pnpm build          # 末尾依次跑 check-seed-exports 与 check-dsh-compat
 
 ### 当前状态（写作时的事实）
 
-- 本机 DSH 运行时：**0.2.2-alpha.3**（全局 `dsh` CLI、Web GUI `http://127.0.0.1:3080` 与
-  `web` profile 同一版本线）；在该运行时下 `evaluatePluginCompatibility` 对本插件判定为
-  **兼容**（返回 `undefined`），`readPluginMeta` 仍返回中英标题/描述与内联图标，且
-  `settings.get` / `sidechat.directory` / `sidechat.limits` / `sidechat.permissions`
-  在真实运行时上实测可用。
-- 最近一次完整验证（0.5.1）：`pnpm typecheck`、25 条测试、`pnpm build`（含对
-  0.2.2-alpha.3 真实 web shell 的冻结模块表校验）全绿；floor 复验（切到 `0.2.1-rc.1` +
-  `cordis@4.0.3` + `schemastery@3.18.3`）同样全绿（24 通过、1 条 0.2.2 专属用例按能力跳过），
-  随后切回 0.2.2-alpha.3 复归。
-- 安装位置：`web` profile 以 `link:D:/code/DSH-side-chat` 链接；`desktop` profile 目前
-  未安装本插件（装它走 `dsh plugin --profile desktop add …`；桌面应用必须**先完全退出**，
-  CLI 才允许写 desktop profile）。
+- Fork 0.5.3 的开发线是 `0.3.0-rc.4`，下限是 `0.2.1-rc.1`。
+- 共存测试见 `scripts/check-coexistence.mjs` 和 README，覆盖官方插件与 Plus 的两种加载顺序。
+- 旧版 Plus 与此 Fork 使用同一包名，在桌面 profile 更新前请完全退出托盘。
+
+### 上游历史记录
+
 - **npm 上 `0.4.3` 及更早的版本在 0.2.1-rc.1 上装不上**（它们仍是 caret 形式的 peer）。
   `0.5.0` 是第一个声明 `>=0.2.1-rc.1` 的发布版，已发布且 `latest = 0.5.0`。排查「装不上」时先
   `npm view dsh-side-chat-plus@<版本> peerDependencies` 对一下，不要只看本仓库的
@@ -191,7 +187,7 @@ pnpm build          # 末尾依次跑 check-seed-exports 与 check-dsh-compat
   `https://registry.npmjs.org/-/package/dsh-side-chat-plus/dist-tags`（那里 `latest` 就是 `0.5.0`），
   不要用本机 `npm view`——它走镜像，会给你 `0.4.3` 的假象。
 
-## 发布（唯一路径：git tag → `publish.yml`）
+## 上游发布（唯一路径：git tag → `publish.yml`）
 
 **发布 = 往 GitHub 推一个 `v*` tag，由 CI 构建并发布。本地不做发布动作。**
 （用户 2026-10-19 明确要求：走 git 发布，记住这条，别再给本地 `npm publish` 的路子。）
@@ -257,10 +253,7 @@ pnpm build          # 末尾依次跑 check-seed-exports 与 check-dsh-compat
   `installModelSelection(agentCtx, selection)` 的可变 ref。创建侧边聊天时先记录继承路由，
   `sidechat.selectModel` 后追加新选择；继承发起会话时优先读 `agent.model.current()`，
   再退回 `requestHeader().config` 与 agent options。
-- 0.2.2-alpha.3 新增原生文本交互面（`uiConversation.interactions` +
-  `conversation.chat.text-interaction` 插槽，可选插件 `dsh-message-quotes` 用于「引用」）；
-  本插件的选中浮动菜单仍用 document `selectionchange`，不注册该面——两者同装时会有两个
-  入口，属交互重叠。
+- `/side` 与 `sidechat` 翻译命名空间由官方侧聊使用。Plus 使用 `/side-plus` 与 `dsh-side-chat-plus`，并通过 `conversation.chat.selection-actions` 接入选区菜单。缺少该能力时保留浮动按钮。
 - 宿主路由在 `/sidechat/api/*`；客户端 bundle 有两个频道 id
   （`dsh-side-chat-plus` 与 `dsh-external/dsh-side-chat-plus`），两者都要顾及。
 - `src/trust-fence.ts` 是 DSH `/api` 信任栅栏的自带副本，必须与运行时逐条对齐：loopback、

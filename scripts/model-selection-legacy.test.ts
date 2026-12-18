@@ -9,6 +9,9 @@
  * on the oldest supported runtime would assemble prompts for one route and
  * call another.
  */
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { expect, test, vi } from 'vitest'
 
@@ -87,7 +90,7 @@ function mount() {
 }
 
 test('the 0.2.1 line still receives the mutable selection ref', async () => {
-  process.env.DSH_HOME = process.env.DSH_HOME ?? 'C:\\Temp'
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-side-chat-legacy-'))
   const started = await mount().start()
   expect(started.status).toBe(200)
   expect(coupler).toHaveBeenCalledTimes(1)

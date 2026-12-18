@@ -1,6 +1,8 @@
-# dsh-side-chat — 侧边聊天 (Side chat)
+# Side Chat Plus
 
-Targets DSH **0.2.1-rc.1 and newer** (verified against **0.2.2-alpha.3** and the floor **0.2.1-rc.1**). See [compatibility changes](CHANGELOG.md).
+This [fork of heartmove/dsh-side-chat](https://github.com/heartmove/dsh-side-chat) targets **DSH 0.3.0-rc.4** and keeps the **0.2.1-rc.1** minimum. See [changes in 0.5.3](CHANGELOG.md).
+
+**Use both side chats together.** Run `/side` in the main conversation for the official plugin or `/side-plus` for the Plus panel and its history. Each has its own tab and history. “Delete all” in Plus only affects Plus chats for the current conversation. If a pinned tab from the previous version stops working, close it and reopen Plus with `/side-plus`.
 
 An **enhanced version of a Codex-style side chat** for
 [DSH](https://www.deepseek.com): a dedicated, agentic chat in a right-side
@@ -20,8 +22,8 @@ through first, then bring the answer back and answer the dialog.
 
 ## What it does
 
-- **Select text → ask in a side chat.** Select any part of a message and a
-  floating button *"Ask in side chat"* appears. The selected text is carried
+- **Select text → ask in a side chat.** Select part of a message and choose
+  **New Plus chat**. The selected text is carried
   into the side chat automatically.
 - **Per-conversation isolation.** Each side chat is a hidden ordinary DSH
   session (`meta.parentSession` links it to the conversation that started it,
@@ -106,7 +108,7 @@ and you never have to answer before you're ready.
 
 - [Node.js](https://nodejs.org) ≥ 20
 - [pnpm](https://pnpm.io)
-- DSH `0.2.1-rc.1` or newer. The declared window is the open range
+- DSH `0.2.1-rc.1` or newer. Development dependencies target `0.3.0-rc.4`. The declared window is the open range
   `>=0.2.1-rc.1`: DSH validates peer ranges with `includePrerelease`, so that
   prerelease and every later version are inside it (a caret or an exact pin
   locks newer runtimes out — see [AGENTS.md](./AGENTS.md)). The floor moved to
@@ -146,130 +148,30 @@ pnpm build
 declarations, then bundles the host (`lib/index.js`) and client
 (`lib/client.js` + `lib/client-registry.js`) with tsdown.
 
-## CI and publishing
+## Install this fork
 
-[GitHub Actions](.github/workflows) covers two jobs:
-
-- **[`ci.yml`](.github/workflows/ci.yml)** runs on every push to `main` and on
-  pull requests: it installs dependencies, typechecks, builds, runs the test
-  script, and packs the tarball (uploaded as an artifact) for Node 20 and 22.
-- **[`publish.yml`](.github/workflows/publish.yml)** fires when a `v*` tag is
-  pushed: it builds and publishes the package to **npm** as
-  [`dsh-side-chat-plus`](https://www.npmjs.com/package/dsh-side-chat-plus),
-  authenticated with the `NPM_TOKEN` repository secret.
-
-The package name is `dsh-side-chat-plus` (the plain `dsh-side-chat` name on npm
-belongs to a different maintainer, so the release is published under the
-`-plus` name).
-
-> **Registry dependencies.** Local and CI builds use exact DSH `0.2.2-alpha.3` development dependencies and the checked-in lockfile. No local harness checkout or CI-only overrides are required.
-
-## Deploy
-
-DSH web loads external plugins from the active profile. This package is a
-**bundle**: its `package.json` declares `dsh.bundle.patch` →
-[`cordis.patch.yml`](./cordis.patch.yml), whose `insert` row mounts the plugin.
-That declaration is what lets `dsh plugin add` install the package *and*
-activate it in one step.
-
-> **Trust boundary.** `/sidechat/api/*` is fenced exactly like DSH's own `/api`:
-> loopback, the listener's own bind address, or an authority declared through
-> `--trusted-host` is accepted, and cross-site markers or a mismatched `Origin`
-> are refused. The fence is not an identity check — DSH's `/api` additionally
-> requires the browser session cookie, while this plugin's routes serve the
-> already authenticated page without re-checking it. Keep the deployment on
-> loopback, or behind a reverse proxy that authenticates, before exposing it.
-
-> **Recommended: install from npm.** The package is published to
-> [npm](https://www.npmjs.com/package/dsh-side-chat-plus) as
-> `dsh-side-chat-plus`, so `dsh plugin add` needs no source checkout — the
-> tarball ships the prebuilt `lib/` and is activated in one go.
-
-### Install from npm
-
-The built package is published to npm as [`dsh-side-chat-plus`](https://www.npmjs.com/package/dsh-side-chat-plus). Installed from the registry, the tarball ships the prebuilt `lib/` (plus `cordis.patch.yml` and `dsh.plugin.json`), so no source build is needed:
+Quit the desktop app completely, including its system tray process. Use the bundled DSH CLI.
 
 ```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add dsh-side-chat-plus
+dsh plugin --profile desktop add "dsh-side-chat-plus@github:zxw219/dsh-side-chat#main" --ignore-scripts
 ```
 
-`dsh plugin` reconciles the bundle into the profile's `dsh.profile.bundles`
-layer list; the prebuilt `lib/` means nothing extra runs at install time.
-Version falls out of the tagged release (see [CI and publishing](#ci-and-publishing)).
+Replace `main` with a full commit hash to pin the version. This fork includes prebuilt files in `lib/`. It replaces the original Plus package and keeps its settings and history. The official side chat is a separate package. If Plus was previously disabled, enable it in the plugins page. The npm package belongs to the upstream project.
 
-Restart `dsh web`, then hard-refresh the page (Ctrl/Cmd+Shift+R).
+On current DSH, `/sidechat/api/*` requires an authenticated owner and checks the request origin and host. Older hosts may only support origin and host checks. Keep the listener on loopback.
 
-### Install from GitHub
+## Offline coexistence check
 
-```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add github:heartmove/dsh-side-chat-plus
-```
-
-`dsh plugin` forwards to pnpm inside `~/.dsh/profiles/web/`, then reconciles the
-bundle into the profile's `dsh.profile.bundles` layer list. A git install
-fetches sources, so pnpm runs the package's `prepare` script (`tsdown`) to build
-`lib/` from `src/` after checkout.
-
-pnpm ≥ 10 refuses to run a git dependency's `prepare` script until it is
-allowlisted, so the first `add` fails with an "Ignored build scripts" hint. Copy
-the exact package key pnpm printed into the profile's `pnpm-workspace.yaml`
-(`~/.dsh/profiles/web/pnpm-workspace.yaml`):
-
-```yaml
-allowBuilds:
-  dsh-side-chat-plus: true
-```
-
-then re-run the `add`. That allowance means "run this package's code on my
-machine at install time" — only allow packages whose source you trust, and pin a
-commit (`github:heartmove/dsh-side-chat-plus#<sha>`) so a later push cannot
-silently change what runs.
-
-Restart `dsh web`, then hard-refresh the page (Ctrl/Cmd+Shift+R).
-
-### Install from a local checkout
-
-From the directory that contains this checkout:
-
-```bash
-npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-side-chat-plus
-```
-
-pnpm links the checkout and `dsh` activates the bundle the same way.
-
-### Manual link
-
-To manage the profile by hand, link the package and list it as a bundle in
-`~/.dsh/profiles/web/package.json` (the bundle's own `cordis.patch.yml` supplies
-the loader row, so no `insert` entry is needed):
-
-```json
-{
-  "dependencies": {
-    "dsh-side-chat-plus": "link:D:\\path\\to\\dsh-side-chat-plus"
-  },
-  "dsh": {
-    "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-side-chat-plus"]
-    }
-  }
-}
-```
-
-(On POSIX systems use `link:/path/to/dsh-side-chat-plus`.) Then run `pnpm install`
-in the profile directory and restart `dsh web`.
+After building, set `DSH_EXTRACTED_ROOT` to an extracted desktop application directory containing `dsh/node_modules/@deepseek-ai` and run `pnpm check:coexist`. Optionally set `DSH_OFFICIAL_SIDECHAT` and `DSH_PLUS_ROOT` to the installed package directories. The check loads the actual client modules in both orders, exercises commands and selection actions, and verifies cleanup. Rendering and backend requests are simulated.
 
 ## Usage
 
-1. Select part of any message in the main conversation.
-2. A floating **"Ask in side chat"** button appears — click it.
-   - If a side chat already exists for this conversation, you'll also see
-     **"Continue active side chat"**.
-3. The right-side panel opens (or expands) with the selected text staged in the
-   composer.
+1. Select part of a message in the main conversation.
+2. Choose **New Plus chat** or **Continue Plus chat** from the quote menu. Floating buttons are available when the native menu is absent.
+3. The side panel opens. Plus sends the selection immediately by default. Turn off immediate sending to edit it first.
 4. Adjust **model / effort** and **permission**, and toggle **"Look up workspace
    / parent when needed"** as desired.
-5. Send. The reply streams back with markdown rendering and, where applicable,
+5. After sending, the reply streams back with markdown rendering and, where applicable,
    a "Think" row for the model's reasoning.
 6. Drag the panel's left edge to resize, or use the collapse/expand control.
 
@@ -319,11 +221,11 @@ dialog.
 ### Delete side chats
 
 Each entry in the side-chat list has a "×" delete button; "Delete all" at the
-top-right removes every side chat of the current conversation.
+top-right removes only Plus chats for the current conversation.
 
 ## Settings
 
-Open DSH **Settings → 侧边聊天 (Side chat)** to configure:
+Open DSH **Settings → Side Chat Plus** to configure:
 
 | Setting | Default | Description |
 | --- | --- | --- |
@@ -331,9 +233,9 @@ Open DSH **Settings → 侧边聊天 (Side chat)** to configure:
 | `sendImmediately` | on | Whether selecting text sends it immediately, or stages it as an attachment. |
 | `defaultPrompt` | *(empty)* | Extra prompt appended when the selection is sent immediately. |
 | `bringMode` | `draft` | Where brought-back content lands: `draft` into the composer, or `context` as a collapsed context row. |
-| `panelHome` | `sidebar-right` | Where the panel lives: `sidebar-right` docks it into the new built-in right sidebar as a "Side chat" tab (same rail as document previews, default); `floating` is the classic drag-resizable right-edge panel. In floating mode the side chat yields automatically while the built-in sidebar is open (docked, fullscreen or floated), so the two never cover each other. |
+| `panelHome` | `sidebar-right` | Where the panel lives: `sidebar-right` docks it into the new built-in right sidebar as a "Side Chat Plus" tab (same rail as document previews, default); `floating` is the classic drag-resizable right-edge panel. In floating mode the side chat yields automatically while the built-in sidebar is open (docked, fullscreen or floated), so the two never cover each other. |
 
-Preferences are stored in the DSH settings namespace `dsh-side-chat`.
+Preferences are stored in the DSH settings namespace `dsh-side-chat-plus`.
 
 ## Project layout
 

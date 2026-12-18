@@ -130,6 +130,9 @@ interface SidechatRecord {
 /** Durable record list file (cleanup is a later feature; the list is the record). */
 const RECORD_FILE = 'dsh-side-chat-sessions.json'
 
+/** Plus has used this prefix since its first release. Official side chats are separate forks. */
+const CHILD_PREFIX = 'subchat-'
+
 /** The record-list file path under the harness home. */
 function recordFilePath(): string {
   return dshHomePath(RECORD_FILE)
@@ -143,7 +146,8 @@ async function readRecords(): Promise<Array<{ childId: string; parentSessionId: 
     if (!Array.isArray(parsed)) return []
     return parsed.filter((entry): entry is { childId: string; parentSessionId: string; createdAt: number } => {
       const record = entry as Record<string, unknown> | null
-      return typeof record?.childId === 'string' && typeof record?.parentSessionId === 'string'
+      return typeof record?.childId === 'string' && record.childId.startsWith(CHILD_PREFIX)
+        && typeof record.parentSessionId === 'string'
     }).map((entry) => ({
       childId: entry.childId,
       parentSessionId: entry.parentSessionId,
@@ -356,12 +360,37 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
   const parentRoute = (parent: SideAgent): { provider: string; model: string; reasoningEffort?: string } => {
     const selected = parent.model?.current?.()
     const config = parent.session.requestHeader?.()?.config
-    const effort = selected?.reasoningEffort ?? config?.reasoningEffort
+    const provider = selected?.provider ?? config?.provider ?? parent.options.provider
+    const model = selected?.model ?? config?.model ?? parent.options.model
+    if (!provider || !model) {
+      // A new parent may not have made a request or recorded its first selection.
+      const defaults = ctx.get('agentDefaultModel') as { currentSelection?(): SideModelSelection } | undefined
+      const fallback = defaults?.currentSelection?.()
+      if (fallback !== undefined) return fallback
+    }
+    // A durable choice with no effort clears the previous step's setting.
+    const effort = selected === undefined ? config?.reasoningEffort : selected.reasoningEffort
     return {
-      provider: selected?.provider ?? config?.provider ?? parent.options.provider ?? '',
-      model: selected?.model ?? config?.model ?? parent.options.model ?? '',
+      provider: provider ?? '',
+      model: model ?? '',
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
     }
+  }
+
+  /** A staged selection may replace the inherited route before the first
+   * prompt or summary. Effort ids belong to one particular model. */
+  const selectedRoute = (parent: SideAgent, request: {
+    provider?: unknown
+    model?: unknown
+    reasoningEffort?: unknown
+  }): SideModelSelection => {
+    const inherited = parentRoute(parent)
+    const provider = typeof request.provider === 'string' && request.provider !== '' ? request.provider : inherited.provider
+    const model = typeof request.model === 'string' && request.model !== '' ? request.model : inherited.model
+    const sameRoute = provider === inherited.provider && model === inherited.model
+    const effort = typeof request.reasoningEffort === 'string' && request.reasoningEffort !== ''
+      ? request.reasoningEffort : sameRoute ? inherited.reasoningEffort : undefined
+    return { provider, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
   }
 
   /** The parent conversation's current model selection (for staged-mode display). */
@@ -370,22 +399,15 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     return parentRoute(parentOf(parentSessionId))
   }
 
-  /** Resolve the live side-chat agent behind a childId. */
-  const childOf = (childId: string): SideAgent => {
+  /** The host registry also contains main sessions and official side chats.
+   * Only the handle created by this Plus instance is ours to control. */
+  const recordOf = (childId: string): SidechatRecord => {
     const record = sideChats.get(childId)
-    if (record !== undefined) return record.handle.agent
-    const live = ctx.agents.get(childId)
-    if (live !== undefined) return live
-    throw new SidechatError('child-unavailable', `side chat "${childId}" is not live`, 409)
+    if (record === undefined) throw new SidechatError('child-unavailable', `side chat "${childId}" is not live`, 409)
+    return record
   }
 
-  /** Resolve the live side-chat session (for permission writes). */
-  const sessionOf = (childId: string): SideSession => {
-    const child = childOf(childId)
-    const session = ctx.sessions.get(childId) ?? child.session
-    if (session === undefined) throw new SidechatError('child-unavailable', `side chat "${childId}" has no session`, 409)
-    return session
-  }
+  const childOf = (childId: string): SideAgent => recordOf(childId).handle.agent
 
   /** List the host slash commands available to one side-chat agent. */
   const commands = (payload: unknown): { commands: Array<{ name: string; description: string }> } => {
@@ -521,16 +543,13 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     const blocks = await durableContent(content, lookupEnabled)
 
     const record = payload as { provider?: unknown; model?: unknown; reasoningEffort?: unknown; preset?: unknown }
-    const inherited = parentRoute(parent)
+    const { provider, model, reasoningEffort } = selectedRoute(parent, record)
     const parentConfig = parent.session.requestHeader?.()?.config
-    // A client-supplied selection wins over the inherited one (lets the user
-    // pick a provider/model before the first send while "send immediately" is off).
-    const provider = typeof record.provider === 'string' && record.provider !== '' ? record.provider : inherited.provider
-    const model = typeof record.model === 'string' && record.model !== '' ? record.model : inherited.model
     const maxTokens = parentConfig?.maxTokens ?? parent.options.maxTokens
-    const explicitEffort = typeof record.reasoningEffort === 'string' && record.reasoningEffort !== '' ? record.reasoningEffort : undefined
-    const reasoningEffort = explicitEffort ?? inherited.reasoningEffort
-    const cwd = parent.session.header.cwd
+    // The header is immutable. A workspace-root/change can move the parent
+    // after creation. Read the host's committed directory without mutating it.
+    const directories = ctx.get('workingDirectory') as { get?(session: SideSession): string } | undefined
+    const cwd = directories?.get?.(parent.session) ?? parent.session.header.cwd
 
     // The mutable ref the agent reads live, so `sidechat.selectModel` takes
     // effect on a later step instead of only after a restart.
@@ -544,7 +563,7 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     }
     const parentCtx = parent.ctx
 
-    const childId = `subchat-${randomUUID()}`
+    const childId = `${CHILD_PREFIX}${randomUUID()}`
     const handle = await ctx.agents.create({
       sessionId: childId,
       meta: {
@@ -604,13 +623,15 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
       // Client-supplied preset wins; otherwise inherit the launching
       // conversation's permission preset (skip custom).
       const explicitPreset = typeof record.preset === 'string' && record.preset !== '' ? record.preset : undefined
-      const parentPreset = ctx.permissionPresets.current(parent.session)
-      const preset = explicitPreset ?? parentPreset
+      const preset = explicitPreset ?? ctx.permissionPresets.current(parent.session)
       if (preset !== 'custom') {
         ctx.permissionPresets.set(handle.agent.session, preset)
       }
     } catch (error) {
-      console.warn('[dsh-side-chat] permission inherit failed:', error instanceof Error ? error.message : String(error))
+      // A rejected preset must never run the prompt with a different default.
+      await handle.dispose().catch(() => {})
+      await archiveChild(childId)
+      throw new SidechatError('permission-rejected', error instanceof Error ? error.message : String(error), 409)
     }
 
     const child: SidechatRecord = {
@@ -633,17 +654,8 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     const childId = requireString(payload, 'childId')
     const content = requireContent(payload)
     const lookupEnabled = optionalBoolean(payload, 'lookupEnabled')
-    const child = childOf(childId)
-    const record = sideChats.get(childId)
+    const record = recordOf(childId)
     const message = userMessage(await durableContent(content, lookupEnabled))
-    if (record === undefined) {
-      // A child adopted from the live agent registry (record lost) still needs
-      // its archive lifted before a turn it did not create itself.
-      await unarchiveChild(childId)
-      child.followup(message)
-      void child.whenIdle().then(() => { void archiveChild(childId) }, () => { void archiveChild(childId) })
-      return { accepted: true }
-    }
     await deliver(record, message)
     return { accepted: true }
   }
@@ -685,19 +697,22 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     return { accepted: true }
   }
 
-  /** Fold one side chat's transcript. */
-  const history = async (payload: unknown): Promise<{ messages: Array<{ role: 'user' | 'assistant'; blocks: TranscriptBlock[] }> }> => {
-    const childId = requireString(payload, 'childId')
-    let events: readonly SideSessionEvent[]
+  /** Archived Plus histories remain readable after disposal or restart. */
+  const transcript = async (childId: string) => {
+    if (!childId.startsWith(CHILD_PREFIX)) throw new SidechatError('not-found', 'unknown Plus side chat', 404)
+    let snapshot
     try {
-      events = (await ctx.sessionQuery.readSession(childId)).events
+      snapshot = await ctx.sessionQuery.readSession(childId)
     } catch (error) {
       // A side chat whose session is gone (deleted, disposed, or an id from a
       // previous run) is a client-side absence, not a host fault.
       throw new SidechatError('not-found', error instanceof Error ? error.message : String(error), 404)
     }
-    return { messages: foldTranscript(events) }
+    if (snapshot.session.origin !== undefined) throw new SidechatError('not-found', 'unknown Plus side chat', 404)
+    return foldTranscript(snapshot.events)
   }
+
+  const history = async (payload: unknown) => ({ messages: await transcript(requireString(payload, 'childId')) })
 
   /** The deployment-resolved image policy (for client-side fast-path checks). */
   const limits = (): { mediaTypes: string[]; maxImageBytes: number; maxImagesPerMessage: number; maxMessageImageBytes: number; maxImagePixels: number; maxImageDimension?: number } => {
@@ -717,8 +732,7 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
   const attachment = async (payload: unknown): Promise<{ mediaType: string; data: string }> => {
     const childId = requireString(payload, 'childId')
     const attachmentId = requireString(payload, 'attachmentId')
-    const snapshot = await ctx.sessionQuery.readSession(childId)
-    for (const message of foldTranscript(snapshot.events)) {
+    for (const message of await transcript(childId)) {
       for (const block of message.blocks) {
         if (block.type === 'image' && block.ref.attachmentId === attachmentId) {
           const stored = await ctx.attachments.readImage(block.ref)
@@ -734,8 +748,7 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     const childId = requireString(payload, 'childId')
     const provider = requireString(payload, 'provider')
     const model = requireString(payload, 'model')
-    const record = sideChats.get(childId)
-    if (record === undefined) throw new SidechatError('child-unavailable', `side chat "${childId}" is not live`, 409)
+    const record = recordOf(childId)
     const reasoningEffort = (payload as Record<string, unknown> | null)?.reasoningEffort
     // Replace the whole object so the coupled listeners never observe a
     // half-written selection (provider switched, model still inherited).
@@ -754,7 +767,7 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
   const selectPermission = (payload: unknown): { accepted: true } => {
     const childId = requireString(payload, 'childId')
     const presetName = requireString(payload, 'presetName')
-    const session = sessionOf(childId)
+    const session = childOf(childId).session
     ctx.permissionPresets.set(session, presetName)
     return { accepted: true }
   }
@@ -781,14 +794,10 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     const text = requireString(payload, 'text')
     const record = payload as { provider?: unknown; model?: unknown; reasoningEffort?: unknown; locale?: unknown }
 
-    // Inherit the launching conversation's model unless the client supplied one.
-    const inherited = parentRoute(parentOf(parentSessionId))
-    const provider = typeof record.provider === 'string' && record.provider !== '' ? record.provider : inherited.provider
-    const model = typeof record.model === 'string' && record.model !== '' ? record.model : inherited.model
+    const { provider, model, reasoningEffort } = selectedRoute(parentOf(parentSessionId), record)
     if (provider === '' || model === '') {
       throw new SidechatError('bad-request', 'no model available for summarization')
     }
-    const reasoningEffort = typeof record.reasoningEffort === 'string' && record.reasoningEffort !== '' ? record.reasoningEffort : inherited.reasoningEffort
 
     const locale = typeof record.locale === 'string' && record.locale === 'en' ? 'en' : 'zh'
     const prompt = locale === 'en'
@@ -839,39 +848,13 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     return { accepted: true }
   }
 
-  /** Full model directory: provider groups → models → reasoning efforts. */
-  const directory = async (): Promise<{
-    groups: Array<{
-      id: string
-      name: string
-      models: Array<{
-        id: string
-        name: string
-        description?: string
-        reasoning?: { efforts: Array<{ id: string; name: string }>; defaultEffort?: string }
-      }>
-    }>
-  }> => {
+  /** Isolate unavailable providers as DSH's model catalog does. One offline
+   * adapter should not hide the selectable routes of every other provider. */
+  const directory = async () => {
     const providers = ctx.llm.listProviders()
-    const groups: Array<{
-      id: string
-      name: string
-      models: Array<{
-        id: string
-        name: string
-        description?: string
-        reasoning?: { efforts: Array<{ id: string; name: string }>; defaultEffort?: string }
-      }>
-    }> = []
-    for (const provider of providers) {
+    const catalog = await Promise.allSettled(providers.map(async (provider) => {
       const listed = await ctx.llm.listModels(provider.id)
-      const models: Array<{
-        id: string
-        name: string
-        description?: string
-        reasoning?: { efforts: Array<{ id: string; name: string }>; defaultEffort?: string }
-      }> = []
-      for (const model of listed) {
+      const models = await Promise.all(listed.map(async (model) => {
         const entry: {
           id: string
           name: string
@@ -893,16 +876,24 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
         } catch {
           // A model whose metadata fails still lists, just without effort levels.
         }
-        models.push(entry)
-      }
-      groups.push({ id: provider.id, name: provider.name, models })
+        return entry
+      }))
+      return { id: provider.id, name: provider.name, models }
+    }))
+    const groups = catalog.flatMap(result => result.status === 'fulfilled' && result.value.models.length > 0 ? [result.value] : [])
+    if (groups.length === 0 && catalog.some(result => result.status === 'rejected')) {
+      throw new SidechatError('directory-unavailable', 'no model provider returned an available model', 503)
     }
     return { groups }
   }
 
   /** Permission-preset options for the side-chat selector. */
-  const permissions = (): { options: Array<{ value: string; name: string; description?: string }>; current: string } => {
+  const permissions = (payload: unknown): { options: Array<{ value: string; name: string; description?: string }>; current: string } => {
     const presets = ctx.permissionPresets
+    const request = payload as { parentSessionId?: unknown; childId?: unknown } | null
+    let session: SideSession | undefined
+    if (request?.childId !== undefined) session = childOf(requireString(payload, 'childId')).session
+    else if (request?.parentSessionId !== undefined) session = parentOf(requireString(payload, 'parentSessionId')).session
     const toOption = (o: SidePresetOption): { value: string; name: string; description?: string } => ({
       value: o.value,
       name: o.name,
@@ -913,9 +904,10 @@ function buildApi(ctx: Context, sideChats: Map<string, SidechatRecord>, getSetti
     // back to the old one so both release lines serve this route.
     const catalog = presets.catalog
     if (typeof catalog === 'function') {
+      const choices = catalog.call(presets)
       return {
-        options: catalog.call(presets).options.map(toOption),
-        current: presets.defaultPreset ?? 'custom',
+        options: choices.options.map(toOption),
+        current: session === undefined ? choices.defaultPreset ?? presets.defaultPreset ?? 'custom' : presets.current(session),
       }
     }
     const selectFor = presets.selectFor
@@ -1154,8 +1146,13 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/sidechat/api',
-    handler: async (req, res) => {
-      if (!isTrustedApiRequest(req, trustedHostsOf(ctx), bindHostOf(ctx), listenerProtocolOf(ctx))) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      // Like DSH's exact /api routes, this route bypasses Gateway resource
+      // checks. Modern hosts supply the authenticated peer; older ones only
+      // supply req/res. Keep the browser trust fence on both paths.
+      if ((peer !== undefined && peer.principal?.kind !== 'owner')
+        || !isTrustedApiRequest(req, trustedHostsOf(ctx), bindHostOf(ctx), listenerProtocolOf(ctx))) {
         writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
         return
       }
@@ -1165,15 +1162,11 @@ export function apply(ctx: Context): void {
       }
       const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
       const method = pathname.startsWith('/sidechat/api/') ? pathname.slice('/sidechat/api/'.length) : undefined
-      if (method === undefined || method.includes('/')) {
+      if (method === undefined || !Object.hasOwn(api, method)) {
         writeJson(res, 404, { ok: false, error: { code: 'not-found', message: 'unknown sidechat API method' } })
         return
       }
-      const handler = (api as Record<string, (payload: unknown) => unknown>)[method]
-      if (handler === undefined) {
-        writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `unknown sidechat API method "${method}"` } })
-        return
-      }
+      const handler = api[method as keyof typeof api]
       try {
         const payload = await readJsonBody(req)
         writeOk(res, await handler(payload))

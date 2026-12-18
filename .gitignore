@@ -1,5 +1,7 @@
 node_modules
-lib
+lib/*
+!lib/*.js
+!lib/types/
 *.tsbuildinfo
 .DS_Store
 .pnpm-store/

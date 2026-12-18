@@ -29,7 +29,8 @@ import {
   type ImageLoader,
 } from './attachments/index.ts'
 import { SidechatErrorBoundary } from './ErrorBoundary.tsx'
-import type { Context, SidePendingInteraction, SideQuestionItem, SideQuestionOption, SideSidebarRight, SideSidebarRightTabs } from '../context-types.ts'
+import type { Context, SideQuestionItem, SideQuestionOption, SideSidebarRight, SideSidebarRightTabs } from '../context-types.ts'
+import { appendDraft, pendingSource, type PlusCommandUi } from './compat.ts'
 import {
   api,
   type PromptContentPart,
@@ -85,7 +86,7 @@ interface PanelState {
 interface SidechatSnapshot {
   current: string | undefined
   panel: PanelState
-  anchor: SelectionAnchor | null
+  nativeSelection: boolean
   prefs: SubchatPrefs
   /** The current main conversation's pending user-question dialog (null = none). */
   mainQuestion: SideQuestionItem[] | null
@@ -104,7 +105,7 @@ interface SidechatStore {
   getSnapshot(): SidechatSnapshot
   subscribe(fn: () => void): () => void
   setCurrent(current: string | undefined): void
-  setAnchor(anchor: SelectionAnchor | null): void
+  setNativeSelection(available: boolean): void
   setPrefs(prefs: SubchatPrefs): void
   setMainQuestion(questions: SideQuestionItem[] | null): void
   dismissQuestion(id: string): void
@@ -148,14 +149,12 @@ function emptyPanel(): PanelState {
 function createStore(): SidechatStore {
   let current: string | undefined
   let panel: PanelState = emptyPanel()
-  let anchor: SelectionAnchor | null = null
+  let nativeSelection = false
   let prefs: SubchatPrefs = { ...SUBCHAT_PREFS_DEFAULTS }
   let mainQuestion: SideQuestionItem[] | null = null
   let dismissedQuestionIds: string[] = []
-  // Optimistic until the dock effect has inspected the services: a deployment
-  // whose sidebar services are missing flips this to false and the panel
-  // renders floating instead of nowhere.
-  let dockAvailable = true
+  // Float until the optional right sidebar is available, including during reload.
+  let dockAvailable = false
   // Per-conversation panel state so switching away and back restores the side
   // chats instead of resetting them. The side chats stay live on the host, so
   // the client must remember each conversation's open panel + active child.
@@ -166,10 +165,10 @@ function createStore(): SidechatStore {
   let dockLaunch: (() => void) | null = null
   // Cached snapshot: useSyncExternalStore compares identity, so the object is
   // only rebuilt on a mutation — never inside getSnapshot itself.
-  let snapshot: SidechatSnapshot = { current, panel, anchor, prefs, mainQuestion, dismissedQuestionIds, dockAvailable }
+  let snapshot: SidechatSnapshot = { current, panel, nativeSelection, prefs, mainQuestion, dismissedQuestionIds, dockAvailable }
 
   const notify = (): void => {
-    snapshot = { current, panel, anchor, prefs, mainQuestion, dismissedQuestionIds, dockAvailable }
+    snapshot = { current, panel, nativeSelection, prefs, mainQuestion, dismissedQuestionIds, dockAvailable }
     for (const fn of [...listeners]) fn()
   }
 
@@ -186,13 +185,12 @@ function createStore(): SidechatStore {
       panel = next === undefined
         ? emptyPanel()
         : (bySession.get(next) ?? { ...emptyPanel(), parentSessionId: next, lookup: prefs.lookupDefault })
-      anchor = null
       mainQuestion = null
       dismissedQuestionIds = []
       notify()
     },
-    setAnchor(next) {
-      anchor = next
+    setNativeSelection(available) {
+      nativeSelection = available
       notify()
     },
     setPrefs(next) {
@@ -233,7 +231,8 @@ function createStore(): SidechatStore {
       notify()
     },
     setActive(childId) {
-      panel = { ...panel, activeChildId: childId, messages: [], error: null }
+      if (childId === panel.activeChildId) return
+      panel = { ...panel, activeChildId: childId, messages: [], error: null, permissions: null, preset: '' }
       notify()
     },
     patch(partial) {
@@ -332,7 +331,9 @@ function base64ObjectUrl(mediaType: string, data: string): string {
 /** Pull the side-chat list for one parent conversation. */
 async function refreshList(store: SidechatStore, parentSessionId: string): Promise<void> {
   const result = await api.list({ parentSessionId })
+  if (store.getSnapshot().current !== parentSessionId) return
   if (result.ok) store.patch({ items: result.value.items })
+  else store.patch({ error: result.error.message })
 }
 
 /** Optimistically flip one side-chat's running flag before the list round-trip. */
@@ -344,21 +345,27 @@ function setItemRunning(store: SidechatStore, childId: string, running: boolean)
 /** Pull the active side chat's transcript. */
 async function refreshHistory(store: SidechatStore, childId: string): Promise<void> {
   const result = await api.history({ childId })
+  if (store.getSnapshot().panel.activeChildId !== childId) return
   if (result.ok) store.patch({ messages: result.value.messages })
+  else store.patch({ error: result.error.message })
 }
 
-/** Pull the model directory + permission catalog once. */
+/** Load permissions for the selected child or, before creation, its parent. */
 async function refreshDirectory(store: SidechatStore): Promise<void> {
+  const { parentSessionId, activeChildId } = store.getSnapshot().panel
+  if (!parentSessionId) return
   const [directoryResult, permissionsResult] = await Promise.all([
     api.directory(),
-    api.permissions(),
+    api.permissions({ parentSessionId, ...(activeChildId ? { childId: activeChildId } : {}) }),
   ])
+  const current = store.getSnapshot().panel
+  if (current.parentSessionId !== parentSessionId || current.activeChildId !== activeChildId) return
   const patch: Partial<PanelState> = {}
   if (directoryResult.ok) patch.directory = directoryResult.value
   if (permissionsResult.ok) {
     patch.permissions = permissionsResult.value
     // Only seed the preset on first load; never clobber an explicit user pick.
-    if (store.getSnapshot().panel.preset === '') {
+    if (current.preset === '') {
       patch.preset = permissionsResult.value.current
     }
   }
@@ -623,18 +630,14 @@ function PermissionSelect(props: {
   )
 }
 
-/**
- * The floating selection menu: listens to the document selection and shows
- * one or two buttons (start / continue), dispatching to the host API.
- */
-function SelectionMenu(props: { store: SidechatStore; t: (key: SidechatLocaleKey) => string }) {
-  const { anchor, current, panel, prefs } = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+/** Fallback only while DSH has no native selection-action slot. */
+function SelectionMenu(props: { sessionId: string; store: SidechatStore; t: (key: SidechatLocaleKey) => string }) {
   const [local, setLocal] = useState<SelectionAnchor | null>(null)
 
   useEffect(() => {
     const compute = (): void => {
       const selection = window.getSelection()
-      if (selection === null || selection.isCollapsed) {
+      if (selection === null || selection.isCollapsed || !selection.rangeCount) {
         setLocal(null)
         return
       }
@@ -644,24 +647,23 @@ function SelectionMenu(props: { store: SidechatStore; t: (key: SidechatLocaleKey
         return
       }
       const range = selection.getRangeAt(0)
-      const node = range.startContainer
-      const element = node.nodeType === 1 ? (node as Element) : node.parentElement
-      if (element !== null && element.closest('input, textarea, [contenteditable="true"]') !== null) {
-        setLocal(null)
-        return
-      }
-      // Never offer "ask in side chat" for selections inside the side-chat panel
-      // (those belong to the bring-back-to-main menu instead).
-      if (element !== null && element.closest('[data-dsh-side-chat]') !== null) {
-        setLocal(null)
-        return
+      // Neither the official embedded conversation nor a Plus panel is the main session.
+      for (const node of [range.startContainer, range.endContainer]) {
+        const element = node.nodeType === 1 ? (node as Element) : node.parentElement
+        const sessionId = element?.closest('[data-conversation-session]')?.getAttribute('data-conversation-session')
+        if (!element || (sessionId && sessionId !== props.sessionId)
+          || element.closest('input, textarea, [contenteditable="true"], [data-dsh-side-chat], [data-dsh-side-chat-plus-panel], [data-conversation-variant="embedded"], [data-sidebar-right-panel], [data-sidebar-right-float-host]')) {
+          setLocal(null)
+          return
+        }
       }
       const rect = range.getBoundingClientRect()
       if (rect.width === 0 && rect.height === 0) {
         setLocal(null)
         return
       }
-      setLocal({ text, x: rect.left + rect.width / 2, y: rect.top })
+      const y = rect.bottom + 48 <= window.innerHeight ? rect.bottom + 6 : Math.max(0, rect.top - 46)
+      setLocal({ text, x: rect.left + rect.width / 2, y })
     }
     const onMouseUp = (): void => { window.setTimeout(compute, 0) }
     document.addEventListener('mouseup', onMouseUp)
@@ -670,13 +672,48 @@ function SelectionMenu(props: { store: SidechatStore; t: (key: SidechatLocaleKey
       document.removeEventListener('mouseup', onMouseUp)
       document.removeEventListener('selectionchange', compute)
     }
-  }, [])
+  }, [props.sessionId])
 
-  const start = useCallback(() => {
-    if (local === null || current === undefined) return
-    const parentSessionId = current
-    const text = local.text
-    const snap = props.store.getSnapshot().panel
+  if (local === null) return null
+  return (
+    <div className={css.selectionMenu} style={{ left: local.x, top: local.y }}>
+      <PlusSelectionActions
+        sessionId={props.sessionId} plusStore={props.store} plusT={props.t}
+        readText={() => window.getSelection()?.toString().trim() === local.text ? local.text : null}
+        clearSelection={() => { window.getSelection()?.removeAllRanges() }}
+        dismiss={() => { setLocal(null) }}
+      />
+    </div>
+  )
+}
+
+/** Share the Quote pill with other actions, preserving DSH's area-local selection checks. */
+function PlusSelectionActions(props: {
+  sessionId: string
+  readText(): string | null
+  clearSelection(): void
+  dismiss(): void
+  plusStore: SidechatStore
+  plusT(key: SidechatLocaleKey): string
+}) {
+  const { plusStore: store, sessionId: parentSessionId } = props
+  const { current, panel, prefs } = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  if (current === undefined || current !== parentSessionId) return null
+
+  const consume = (): string | undefined => {
+    const text = props.readText()?.trim()
+    if (!text || store.getSnapshot().current !== parentSessionId) {
+      props.dismiss()
+      return
+    }
+    props.clearSelection()
+    props.dismiss()
+    return text
+  }
+  const start = (): void => {
+    const text = consume()
+    if (!text) return
+    const snap = store.getSnapshot().panel
     if (prefs.sendImmediately) {
       const content: PromptContentPart[] = [
         { type: 'text', text },
@@ -690,69 +727,68 @@ function SelectionMenu(props: { store: SidechatStore; t: (key: SidechatLocaleKey
         ...(snap.model !== '' ? { model: snap.model } : {}),
         ...(snap.effort !== '' ? { reasoningEffort: snap.effort } : {}),
       }).then((result) => {
+        if (store.getSnapshot().current !== parentSessionId) return
+        store.openPanel(parentSessionId)
         if (result.ok) {
-          props.store.openPanel(parentSessionId)
-          props.store.setActive(result.value.childId)
-          props.store.patch({
+          store.setActive(result.value.childId)
+          store.patch({
             provider: result.value.provider,
             model: result.value.model,
             effort: result.value.reasoningEffort ?? '',
           })
-          void refreshList(props.store, parentSessionId)
-          void refreshDirectory(props.store)
-        }
+          void refreshList(store, parentSessionId)
+        } else store.patch({ error: result.error.message })
       })
     } else {
       // Stage the selection as an attachment; a new side chat is created on
       // send. Detach from any previously active child, but show the parent's
       // inherited model until the user picks one.
-      props.store.openPanel(parentSessionId)
-      props.store.patch({ attachment: text, activeChildId: null, messages: [], draft: '', provider: '', model: '', effort: '' })
+      store.openPanel(parentSessionId)
+      store.patch({ attachment: text, activeChildId: null, messages: [], draft: '', provider: '', model: '', effort: '', preset: '', permissions: null })
       void api.inherit({ parentSessionId }).then((result) => {
-        if (result.ok) {
-          props.store.patch({
+        const target = store.getSnapshot().panel
+        if (result.ok && target.parentSessionId === parentSessionId && target.activeChildId === null && !target.provider) {
+          store.patch({
             provider: result.value.provider,
             model: result.value.model,
             effort: result.value.reasoningEffort ?? '',
           })
         }
       })
-      void refreshDirectory(props.store)
+      if (!snap.activeChildId && snap.open) void refreshDirectory(store)
     }
-    setLocal(null)
-  }, [local, current, prefs, props.store])
+  }
 
-  const continueChat = useCallback(() => {
-    if (local === null || current === undefined) return
-    const parentSessionId = current
-    const text = local.text
-    const active = props.store.getSnapshot().panel.activeChildId
+  const continueChat = (): void => {
+    const active = store.getSnapshot().panel.activeChildId
     if (active === null) return
-    props.store.openPanel(parentSessionId)
+    const text = consume()
+    if (!text) return
+    store.openPanel(parentSessionId)
     if (prefs.sendImmediately) {
       const content: PromptContentPart[] = [
         { type: 'text', text },
         ...(prefs.defaultPrompt.trim() !== '' ? [{ type: 'text' as const, text: prefs.defaultPrompt.trim() }] : []),
       ]
-      setItemRunning(props.store, active, true)
+      setItemRunning(store, active, true)
       void api.followup({ childId: active, content, lookupEnabled: prefs.lookupDefault }).then((result) => {
-        if (!result.ok) props.store.patch({ error: result.error.message })
-        void refreshList(props.store, parentSessionId)
-        void refreshHistory(props.store, active)
+        if (store.getSnapshot().panel.activeChildId !== active) return
+        if (!result.ok) store.patch({ error: result.error.message })
+        void refreshList(store, parentSessionId)
+        void refreshHistory(store, active)
       })
     } else {
-      props.store.patch({ attachment: text })
+      store.patch({ attachment: text })
     }
-    setLocal(null)
-  }, [local, current, prefs, props.store])
+  }
 
-  if (local === null || current === undefined) return null
-  const hasActive = panel.activeChildId !== null
   return (
-    <div className={css.selectionMenu} style={{ left: local.x, top: local.y - 46 }}>
-      <button type="button" className={css.selectionButton} onClick={start}>{props.t('ask.new')}</button>
-      {hasActive && <button type="button" className={css.selectionButton} onClick={continueChat}>{props.t('ask.continue')}</button>}
-    </div>
+    <>
+      <button type="button" className={css.selectionButton} onPointerDown={(e) => { e.preventDefault() }} onClick={start}>{props.plusT('ask.new')}</button>
+      {panel.activeChildId !== null && (
+        <button type="button" className={css.selectionButton} onPointerDown={(e) => { e.preventDefault() }} onClick={continueChat}>{props.plusT('ask.continue')}</button>
+      )}
+    </>
   )
 }
 
@@ -790,7 +826,7 @@ function BringBackMenu(props: {
         setLocal(null)
         return
       }
-      if (element === null || element.closest('[data-sidechat-role="assistant"]') === null) {
+      if (element === null || element.closest('[data-dsh-side-chat-plus-panel] [data-sidechat-role="assistant"]') === null) {
         setLocal(null)
         return
       }
@@ -918,7 +954,7 @@ const PANEL_WIDTH_KEY = 'dsh-side-chat.panelWidth'
 
 /** Right-sidebar dock identity (kind is the `openTab` discriminator; id keys the body seat). */
 const SIDEBAR_TAB_ID = 'dsh-side-chat-plus/side-chat'
-const SIDEBAR_TAB_KIND = 'side-chat'
+const SIDEBAR_TAB_KIND = 'dsh-side-chat-plus'
 
 /** The viewport-aware maximum panel width for the current window. */
 function panelCap(): number {
@@ -952,7 +988,7 @@ function SidechatPanel(props: {
   /** A built-in sidebar overlay (fullscreen preview / floating panel) owns the viewport: hide this panel. */
   conflictHidden?: boolean
 }) {
-  const { panel, mainQuestion, dismissedQuestionIds } = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+  const { panel, mainQuestion, dismissedQuestionIds, prefs, dockAvailable } = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const markdownLabels = useMemo(() => ({
     code: { copyLabel: props.t('panel.copy'), copiedLabel: props.t('panel.copied') },
@@ -1048,10 +1084,14 @@ function SidechatPanel(props: {
   const [anchor, setAnchor] = useState<number | null>(null)
 
   useEffect(() => {
-    if (props.embedded) return
-    const w = panel.open && !collapsed && !props.conflictHidden ? `${width}px` : '0px'
-    document.documentElement.style.setProperty('--dsh-subchat-width', w)
-    return () => { document.documentElement.style.setProperty('--dsh-subchat-width', '0px') }
+    if (props.embedded || !panel.open || collapsed || props.conflictHidden) return
+    const html = document.documentElement
+    html.setAttribute('data-dsh-side-chat-plus-floating', '')
+    html.style.setProperty('--dsh-subchat-width', `${width}px`)
+    return () => {
+      html.removeAttribute('data-dsh-side-chat-plus-floating')
+      html.style.removeProperty('--dsh-subchat-width')
+    }
   }, [props.embedded, panel.open, collapsed, width, props.conflictHidden])
 
   // Re-adapt the panel width when the window is resized: if the viewport
@@ -1075,13 +1115,10 @@ function SidechatPanel(props: {
     }
   }, [width])
 
-  // Lazy-load the model/permission directory whenever the panel is open but the
-  // directory has not hydrated yet (covers page reload + continue + direct open).
+  // Reload the catalog on parent/child switches, including history navigation.
   useEffect(() => {
-    if (panel.open && panel.directory === null) {
-      void refreshDirectory(props.store)
-    }
-  }, [panel.open, panel.directory, props.store])
+    if (panel.open) void refreshDirectory(props.store)
+  }, [panel.open, panel.parentSessionId, panel.activeChildId, props.store])
 
   useEffect(() => {
     if (activeRunning) {
@@ -1121,6 +1158,8 @@ function SidechatPanel(props: {
     const attachment = panel.attachment === null ? '' : panel.attachment
     const text = attachment === '' ? draft : (draft === '' ? attachment : `${attachment}\n\n${draft}`)
     void serializeImages(panel.attachments).then((imageParts) => {
+      const current = props.store.getSnapshot().panel
+      if (current.parentSessionId !== panel.parentSessionId || current.activeChildId !== panel.activeChildId) return
       const content: PromptContentPart[] = [...imageParts, ...(text === '' ? [] : [{ type: 'text', text }] as PromptContentPart[])]
       if (content.length === 0) return
       const toRelease = panel.attachments
@@ -1137,6 +1176,7 @@ function SidechatPanel(props: {
           ...(panel.effort !== '' ? { reasoningEffort: panel.effort } : {}),
           ...(panel.preset !== '' ? { preset: panel.preset } : {}),
         }).then((result) => {
+          if (props.store.getSnapshot().current !== panel.parentSessionId) return
           if (result.ok) {
             props.store.setActive(result.value.childId)
             props.store.patch({
@@ -1145,7 +1185,6 @@ function SidechatPanel(props: {
               effort: result.value.reasoningEffort ?? '',
             })
             void refreshList(props.store, panel.parentSessionId)
-            void refreshDirectory(props.store)
           } else {
             props.store.patch({ error: result.error.message })
           }
@@ -1156,6 +1195,7 @@ function SidechatPanel(props: {
       const childId = panel.activeChildId
       setItemRunning(props.store, childId, true)
       void api.followup({ childId, content, lookupEnabled: panel.lookup }).then((result) => {
+        if (props.store.getSnapshot().panel.activeChildId !== childId) return
         if (!result.ok) {
           setItemRunning(props.store, childId, false)
           props.store.patch({ error: result.error.message })
@@ -1197,32 +1237,38 @@ function SidechatPanel(props: {
     }
   }, [panel.activeChildId, props.store])
 
-  const dispose = useCallback(() => {
-    if (panel.activeChildId === null) return
-    const childId = panel.activeChildId
-    void api.dispose({ childId }).then(() => {
-      void refreshList(props.store, panel.parentSessionId)
-      props.store.patch({ activeChildId: null, messages: [] })
-    })
-  }, [panel, props.store])
-
   /** Delete one side chat from the list. */
   const disposeItem = useCallback((childId: string) => {
-    void api.dispose({ childId }).then(() => {
+    void api.dispose({ childId }).then((result) => {
+      if (props.store.getSnapshot().current !== panel.parentSessionId) return
+      if (!result.ok) {
+        props.store.patch({ error: result.error.message })
+        return
+      }
       void refreshList(props.store, panel.parentSessionId)
-      if (panel.activeChildId === childId) {
-        props.store.patch({ activeChildId: null, messages: [] })
+      if (props.store.getSnapshot().panel.activeChildId === childId) {
+        props.store.patch({ activeChildId: null, messages: [], preset: '', permissions: null })
       }
     })
-  }, [panel.activeChildId, panel.parentSessionId, props.store])
+  }, [panel.parentSessionId, props.store])
+
+  const dispose = (): void => {
+    if (panel.activeChildId !== null) disposeItem(panel.activeChildId)
+  }
 
   /** Delete every side chat of this conversation at once. */
   const disposeAll = useCallback(() => {
     const ids = panel.items.map((i) => i.childId)
     if (ids.length === 0) return
-    void Promise.all(ids.map((id) => api.dispose({ childId: id }))).then(() => {
+    void Promise.all(ids.map((id) => api.dispose({ childId: id }))).then((results) => {
+      if (props.store.getSnapshot().current !== panel.parentSessionId) return
       void refreshList(props.store, panel.parentSessionId)
-      props.store.patch({ activeChildId: null, messages: [] })
+      const active = props.store.getSnapshot().panel.activeChildId
+      if (active !== null && results[ids.indexOf(active)]?.ok) {
+        props.store.patch({ activeChildId: null, messages: [], preset: '', permissions: null })
+      }
+      const failure = results.find((result) => !result.ok)
+      if (failure) props.store.patch({ error: failure.error.message })
     })
   }, [panel.items, panel.parentSessionId, props.store])
 
@@ -1388,7 +1434,7 @@ function SidechatPanel(props: {
     <div
       className={panelClass}
       style={props.embedded ? undefined : { width }}
-      data-sidechat-panel={props.embedded ? 'embedded' : 'floating'}
+      data-dsh-side-chat-plus-panel={props.embedded ? 'embedded' : 'floating'}
     >
       {!props.embedded && <div className={css.panelResize} onMouseDown={startResize} />}
       {!props.embedded && (
@@ -1599,6 +1645,7 @@ function SidechatPanel(props: {
             {showClock && <span className={css.panelRunningClock}>{props.formatDuration(elapsedMs)}</span>}
           </div>
         )}
+        {!dockAvailable && prefs.panelHome === 'sidebar-right' && <div className={css.panelError}>{props.t('dock.unavailable')}</div>}
         {panel.error !== null && <div className={css.panelError}>{props.t('panel.error')}: {panel.error}</div>}
       </div>
 
@@ -1717,7 +1764,9 @@ function EmbeddedSidechatPanel(props: {
  * right-sidebar tab, so a drifted platform module must not take that sidebar
  * down with it.
  */
-function DockPanel(props: Parameters<typeof EmbeddedSidechatPanel>[0]) {
+function DockPanel(props: Parameters<typeof EmbeddedSidechatPanel>[0] & { sessionId?: string }) {
+  const { current } = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+  if (!current || (props.sessionId !== undefined && props.sessionId !== current)) return null
   return (
     <SidechatErrorBoundary label="dock">
       <EmbeddedSidechatPanel {...props} />
@@ -1749,7 +1798,7 @@ function SideChatShell(props: {
       if (floatHost !== null && floatHost.childElementCount > 0) return true
       return false
     }
-    let active = probe()
+    let active = false
     const apply = (): void => {
       const next = probe()
       if (next !== active) {
@@ -1774,8 +1823,10 @@ function SideChatShell(props: {
 
   return (
     <>
-      <SelectionMenu store={props.store} t={props.t} />
-      <BringBackMenu store={props.store} t={props.t} bringToMain={props.bringToMain} summarizeBring={props.summarizeBring} />
+      {!snap.nativeSelection && snap.current !== undefined && (
+        <SelectionMenu key={snap.current} sessionId={snap.current} store={props.store} t={props.t} />
+      )}
+      <BringBackMenu key={snap.current} store={props.store} t={props.t} bringToMain={props.bringToMain} summarizeBring={props.summarizeBring} />
       {/* The pending-question entry floats in the portal, not inside the panel:
           in dock mode the panel (and its tab body) does not exist until the tab
           was opened at least once, but the entry must appear regardless. */}
@@ -1944,6 +1995,9 @@ export function apply(ctx: Context): void {
 
   // Localized copy follows the DSH locale (module-level mirror for callbacks).
   let activeLocale = ctx.locale.getSnapshot().active
+  const t = (key: SidechatLocaleKey): string => translate(activeLocale, key)
+  const formatDuration = (ms: number): string => formatRunDuration(ms, activeLocale)
+  const pending = pendingSource(ctx.uiSession)
 
   /**
    * The selected main-view Session. DSH 0.1.6-alpha.2 reworked Client Sessions
@@ -1962,25 +2016,6 @@ export function apply(ctx: Context): void {
     return () => { offList(); offAdapter() }
   }
 
-  /**
-   * The pending interaction for one Session — DSH 0.1.6-alpha.2 moved it from
-   * `uiSession.pendingInteractions` onto `uiSession.sessionStatus`; read
-   * whichever face this build exposes.
-   */
-  const pendingInteractionFor = (sessionId: string): SidePendingInteraction | undefined => {
-    if (ctx.uiSession.sessionStatus !== undefined) {
-      return ctx.uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction
-    }
-    return ctx.uiSession.pendingInteractions?.getSnapshot().get(sessionId)
-  }
-
-  /** Subscribe to pending-interaction changes on whichever face this DSH exposes. */
-  const subscribePendingInteractions = (fn: () => void): (() => void) => {
-    if (ctx.uiSession.sessionStatus !== undefined) return ctx.uiSession.sessionStatus.subscribe(fn)
-    if (ctx.uiSession.pendingInteractions !== undefined) return ctx.uiSession.pendingInteractions.subscribe(fn)
-    return () => {}
-  }
-
   /** Append text to the main composer draft (draft bring mode). */
   const draftBring = (text: string): boolean => {
     const trimmed = text.trim()
@@ -1988,12 +2023,7 @@ export function apply(ctx: Context): void {
     const sessionId = currentSessionId()
     if (sessionId === undefined) return false
     try {
-      const actx = ctx.sessions.scope(sessionId)
-      if (actx === undefined) return false
-      const input = ctx.conversation.input.for(actx)
-      const draft = input.state.getSnapshot().draft
-      input.setDraft(draft === '' ? trimmed : `${draft}\n\n${trimmed}`)
-      return true
+      return appendDraft(ctx.sessions, ctx.conversation.input, sessionId, trimmed)
     } catch {
       return false
     }
@@ -2035,7 +2065,7 @@ export function apply(ctx: Context): void {
       ...(snap.effort !== '' ? { reasoningEffort: snap.effort } : {}),
       locale: activeLocale,
     })
-    if (!result.ok) return false
+    if (!result.ok || currentSessionId() !== snap.parentSessionId) return false
     return landText(result.value.summary, 'insert.summarizeContextSummary')
   }
 
@@ -2061,12 +2091,12 @@ export function apply(ctx: Context): void {
         ...(panel.model !== '' ? { model: panel.model } : {}),
         ...(panel.effort !== '' ? { reasoningEffort: panel.effort } : {}),
       })
+      if (currentSessionId() !== parentSessionId) return false
       if (result.ok) {
         store.openPanel(parentSessionId)
         store.setActive(result.value.childId)
         store.patch({ provider: result.value.provider, model: result.value.model, effort: result.value.reasoningEffort ?? '' })
         void refreshList(store, parentSessionId)
-        void refreshDirectory(store)
         return true
       }
       return false
@@ -2076,6 +2106,7 @@ export function apply(ctx: Context): void {
     if (childId !== panel.activeChildId) store.setActive(childId)
     setItemRunning(store, childId, true)
     const result = await api.followup({ childId, content, lookupEnabled: panel.lookup })
+    if (store.getSnapshot().panel.activeChildId !== childId) return false
     if (!result.ok) {
       setItemRunning(store, childId, false)
       store.patch({ error: result.error.message })
@@ -2101,12 +2132,12 @@ export function apply(ctx: Context): void {
       ...(panel.model !== '' ? { model: panel.model } : {}),
       ...(panel.effort !== '' ? { reasoningEffort: panel.effort } : {}),
     })
+    if (currentSessionId() !== parentSessionId) return false
     if (result.ok) {
       store.openPanel(parentSessionId)
       store.setActive(result.value.childId)
       store.patch({ provider: result.value.provider, model: result.value.model, effort: result.value.reasoningEffort ?? '' })
       void refreshList(store, parentSessionId)
-      void refreshDirectory(store)
       return true
     }
     return false
@@ -2156,20 +2187,18 @@ export function apply(ctx: Context): void {
   }, 'dsh-side-chat: follow current conversation')
 
   // Track the main conversation's pending user-question dialog so the panel can
-  // list its questions/options with per-item bring-back buttons. DSH surfaces
-  // the pending interaction per Session: `uiSession.pendingInteractions`
-  // through 0.1.6-alpha.1, and `uiSession.sessionStatus` (`.pendingInteraction`)
-  // from 0.1.6-alpha.2 — `pendingInteractionFor` reads whichever is present.
+  // list its questions/options with per-item bring-back buttons.
   // Only re-publishes when the question object identity changes.
   ctx.effect(() => {
     let lastQuestion: unknown = undefined
     const read = (): void => {
       const sessionId = currentSessionId()
       if (sessionId === undefined) {
+        lastQuestion = undefined
         store.setMainQuestion(null)
         return
       }
-      const interaction = pendingInteractionFor(sessionId)
+      const interaction = pending.read(sessionId)
       const isQuestion = interaction !== undefined && (interaction.kind === 'question' || interaction.kind === 'plan-review')
       const question = isQuestion ? interaction : undefined
       if (question === lastQuestion) return
@@ -2178,7 +2207,7 @@ export function apply(ctx: Context): void {
       store.setMainQuestion(questions === null ? null : [...questions])
     }
     read()
-    const offPending = subscribePendingInteractions(read)
+    const offPending = pending.subscribe(read)
     const offList = subscribeCurrentSession(read)
     return () => { offPending(); offList() }
   }, 'dsh-side-chat: track main question dialog')
@@ -2191,48 +2220,68 @@ export function apply(ctx: Context): void {
       if (store.getSnapshot().mainQuestion === null) return
       const sessionId = currentSessionId()
       if (sessionId === undefined) return
-      const interaction = pendingInteractionFor(sessionId)
+      const interaction = pending.read(sessionId)
       const hasQuestion = interaction !== undefined && (interaction.kind === 'question' || interaction.kind === 'plan-review')
       if (!hasQuestion) store.setMainQuestion(null)
     }, 1200)
     return () => { window.clearInterval(timer) }
   }, 'dsh-side-chat: clear stale question dialog')
 
-  // Optional dock mode: live inside the new built-in right sidebar
-  // (dsh-client-ui-sidebar-right) as a "Side chat" tab instead of the floating
-  // panel. Registered on demand; falls back to floating when the service is
-  // absent (older deployments) without ever failing to mount.
-  ctx.effect(() => {
+  // The Quote plugin owns the selection surface. Fall back to our floating
+  // menu if its slot isn't declared, including after a live plugin disable.
+  const selectionSlot = 'conversation.chat.selection-actions'
+  ctx.slots.inject(selectionSlot, () => {
+    const dispose = ctx.slots.register({
+      name: selectionSlot,
+      id: 'dsh-side-chat-plus.selection',
+      order: 100,
+      inject: () => ({ plusStore: store, plusT: t }),
+    }, PlusSelectionActions)
+    store.setNativeSelection(true)
+    return () => {
+      dispose()
+      store.setNativeSelection(false)
+    }
+  })
+
+  // Provide a way back to Plus history without selecting text or creating a new chat.
+  ctx.inject(['commandUi'], (scope) => {
+    const commands = scope.get('commandUi') as PlusCommandUi
+    scope.effect(() => commands.register({
+      name: 'side-plus',
+      label: () => t('panel.title'),
+      description: () => t('command.description'),
+      available: ({ sessionId }) => sessionId === currentSessionId(),
+      ui: {
+        kind: 'action',
+        run: ({ sessionId }) => {
+          if (sessionId !== currentSessionId()) return
+          store.openPanel(sessionId)
+          void refreshList(store, sessionId)
+        },
+      },
+    }), 'dsh-side-chat-plus: /side-plus')
+  })
+
+  // Bind the dock when the sidebar arrives. Cordis disposes this scope when
+  // the provider reloads, leaving the floating fallback available throughout.
+  ctx.inject(['sidebarRight'], (scope) => {
+    const sidebarRight = scope.get('sidebarRight') as SideSidebarRight
+    const sidebarRightTabs = (scope.get('sidebarRightTabs') as SideSidebarRightTabs | undefined)
+      ?? sidebarRight.tabs
+    if (!sidebarRightTabs) return
     let cleanup: (() => void) | undefined
-    // Explicit phase machine: sync() runs on every store notify, and patching
-    // the store from inside sync() must never re-enter registration work.
-    let phase: 'idle' | 'docked' | 'unavailable' = 'idle'
 
     const sync = (): void => {
       const docked = store.getSnapshot().prefs.panelHome === 'sidebar-right'
       if (docked) {
-        if (phase === 'docked' || phase === 'unavailable') return
-        const sidebarRight = ctx.get('sidebarRight') as SideSidebarRight | undefined
-        // Use the public registry shared by official Sidebar conversations.
-        const sidebarRightTabs = (ctx.get('sidebarRightTabs') as SideSidebarRightTabs | undefined)
-          ?? sidebarRight?.tabs
-        if (sidebarRight === undefined || sidebarRightTabs === undefined) {
-          phase = 'unavailable'
-          // The floating container takes over (SideChatShell renders it while
-          // `dockAvailable` is false); the notice only explains why the dock
-          // preference is not in effect.
-          store.setDockAvailable(false)
-          store.patch({ error: translate(activeLocale, 'dock.unavailable') })
-          return
-        }
-        store.setDockAvailable(true)
-        const dockT = (key: SidechatLocaleKey): string => translate(activeLocale, key)
+        if (cleanup) return
 
         const disposeType = sidebarRightTabs.register({
           id: SIDEBAR_TAB_ID,
           kind: SIDEBAR_TAB_KIND,
           priority: 'extension',
-          title: () => dockT('dock.title'),
+          title: () => t('dock.title'),
         })
         // Body seat: rendered for the committed tab whose type id matches `key`.
         const disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
@@ -2240,7 +2289,7 @@ export function apply(ctx: Context): void {
           key: SIDEBAR_TAB_ID,
           inject: () => ({
             store,
-            t: dockT,
+            t,
             formatDuration,
             bringToMain,
             summarizeBring,
@@ -2261,33 +2310,32 @@ export function apply(ctx: Context): void {
           disposeBody()
           disposeType()
         }
-        phase = 'docked'
+        if (store.getSnapshot().panel.open) launch()
         return
       }
-      if (phase === 'idle') return
-      phase = 'idle'
-      store.setDockLaunch(null)
       cleanup?.()
       cleanup = undefined
     }
 
-    sync()
-    const off = store.subscribe(sync)
-    return () => {
-      off()
-      cleanup?.()
-    }
-  }, 'dsh-side-chat: right-sidebar dock')
+    scope.effect(() => {
+      sync()
+      const off = store.subscribe(sync)
+      store.setDockAvailable(true)
+      return () => {
+        off()
+        cleanup?.()
+        store.setDockAvailable(false)
+      }
+    }, 'dsh-side-chat-plus: right-sidebar dock')
+  })
 
   // The "Side chat" settings section.
-  const settingsT = (key: SidechatLocaleKey): string => translate(activeLocale, key)
-  const formatDuration = (ms: number): string => formatRunDuration(ms, activeLocale)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
-    id: 'dsh-side-chat',
+    id: 'dsh-side-chat-plus',
     order: 110,
-    label: () => settingsT('settingsNav'),
-    inject: () => ({ store, t: settingsT }),
+    label: () => t('settingsNav'),
+    inject: () => ({ store, t }),
   }, SettingsSection))
 
   // Mount the portalled tree onto document.body.
@@ -2301,7 +2349,6 @@ export function apply(ctx: Context): void {
     document.body.appendChild(host)
     const root = createRoot(host)
 
-    const t = (key: SidechatLocaleKey): string => translate(activeLocale, key)
     root.render(
       <SidechatErrorBoundary label="panel">
         <SideChatShell
